@@ -1,3 +1,5 @@
+import {trainJourneyMatch,fallbackJourneyMatch,airportCityFallback} from './train-endpoints.mjs';
+import {isOmioHomepage} from './train-import-readiness.mjs';
 // Trainline/Omio research is a user-reviewed browser workflow, not a rail API.
 // A captured search result is indicative until the traveler confirms its fare.
 const ISO=/^\d{4}-\d{2}-\d{2}$/;
@@ -7,6 +9,11 @@ const MAX_PRICE=5000;
 function normalizedStation(value){return String(value||'').normalize('NFKC').trim().replace(/\s+/g,' ');}
 export function trainResearchKey(leg){
   if(leg?.mode!=='train'||!ISO.test(leg.date||''))return null;
+  if(leg.researchEndpoints){
+    const {from,to}=leg.researchEndpoints;
+    if(!from?.id||!to?.id||from.id===to.id||!from.searchName||!to.searchName)return null;
+    return `train-location|${from.id}|${to.id}|${leg.date}`;
+  }
   const from=normalizedStation(leg.fromLabel||leg.from),to=normalizedStation(leg.toLabel||leg.to);
   if(!from||!to||from.toLowerCase()===to.toLowerCase())return null;
   return `train|${from.toLocaleLowerCase('en')}|${to.toLocaleLowerCase('en')}|${leg.date}`;
@@ -30,12 +37,22 @@ export function trainResearchTasks(routes){
 // Official Omio affiliate documentation specifies the departurePosTerm,
 // arrivalPosTerm and departureDate query parameters for its search-link format.
 // The traveler must still verify the resulting site's date, stops and mode.
+// Provider-facing aliases verified by actual Omio affiliate-link searches.
+// Keep these separate from airport identities, labels and cache keys.
+function omioSearchTerm(endpoint,fallback){
+  if(endpoint?.kind==='airport' && /^[A-Z]{3}$/.test(endpoint.airportCode||''))return `${endpoint.airportCode} Airport`;
+  return normalizedStation(endpoint?.searchName||fallback);
+}
 export function trainSearchUrl(task){
   const leg=task?.leg||task;
   if(!trainResearchKey(leg))throw new Error('Choose a dated train segment.');
   const url=new URL('https://www.omio.com/links/626fa8a9-f982-43d0-ace9-9a13f6b14612');
-  url.searchParams.set('departurePosTerm',normalizedStation(leg.fromLabel||leg.from));
-  url.searchParams.set('arrivalPosTerm',normalizedStation(leg.toLabel||leg.to));
+  url.searchParams.set('departurePosTerm',omioSearchTerm(leg.researchEndpoints?.from,leg.fromLabel||leg.from));
+  url.searchParams.set('arrivalPosTerm',omioSearchTerm(leg.researchEndpoints?.to,leg.toLabel||leg.to));
+  for(const [side,param] of [['from','departurePos'],['to','arrivalPos']]){
+    const id=leg.researchEndpoints?.[side]?.omioPositionId;
+    if(Number.isSafeInteger(id)&&id>0)url.searchParams.set(param,String(id));
+  }
   url.searchParams.set('departureDate',leg.date);
   url.searchParams.set('travelMode','TRAIN');
   url.searchParams.set('currency','EUR');
@@ -80,12 +97,6 @@ function providerClock(value){
   }else if(hour>23)return '';
   return `${String(hour).padStart(2,'0')}:${match[2]}`;
 }
-// Match literal stations, ignoring only spelling accents and punctuation.
-// A different station in the same city is *not* interchangeable.
-function stationForMatch(value){
-  return normalizedStation(value).normalize('NFKD').replace(/[\u0300-\u036f]/g,'')
-    .toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
-}
 function safeSource(url){
   try{
     const parsed=new URL(url);
@@ -102,13 +113,11 @@ export function parseTrainCapture(capture,task){
   let excludedStationMismatch=0;
   if(journeys.length){
     const leg=task?.leg||task;
-    const expectedFrom=stationForMatch(leg.fromLabel||leg.from);
-    const expectedTo=stationForMatch(leg.toLabel||leg.to);
     for(const journey of journeys.slice(0,120)){
       if(!journey||typeof journey!=='object')continue;
       // Never use a fare for Valencia Joaquin Sorolla to price Valencia Nord.
-      if(stationForMatch(journey.fromStation)!==expectedFrom ||
-         stationForMatch(journey.toStation)!==expectedTo){
+      const match=task.fallbackFor?fallbackJourneyMatch(journey,task.fallbackFor):trainJourneyMatch(journey,leg);
+      if(!match||(match.partial&&capture.cardSource!=='omio_result_cards')){
         excludedStationMismatch++;
         continue;
       }
@@ -120,19 +129,21 @@ export function parseTrainCapture(capture,task){
       const arrivalClock=providerClock(journey.arrivalText);
       if(!departureClock||!arrivalClock)continue;
       const operator=String(journey.provider||'').slice(0,100);
-      const fromStation=String(journey.fromStation||'').slice(0,160);
-      const toStation=String(journey.toStation||'').slice(0,160);
+      const fromStation=match.from.label.slice(0,160);
+      const toStation=match.to.label.slice(0,160);
       const duration=String(journey.durationText||'').slice(0,60);
       const changes=String(journey.changesText||'').slice(0,80);
       const key=`${operator}|${fareEur}|${departureClock}|${arrivalClock}|${fromStation}|${toStation}`;
       if(seen.has(key))continue;
       seen.add(key);
       options.push({fareEur,departureClock,arrivalClock,operator,fromStation,toStation,
-        duration,changes,stationMatch:true,
+        duration,changes,stationMatch:!match.partial,endpointMatch:true,
+        ...(match.partial?{alternativeRoute:!task.fallbackFor,cityFallback:!!task.fallbackFor,fromDistanceKm:match.from.distanceKm,toDistanceKm:match.to.distanceKm,
+          transferRequired:true}:{}),
         snippet:`${operator} · ${departureClock} ${fromStation} → ${arrivalClock} ${toStation} · ${duration} · ${changes} · €${fareEur}`.slice(0,340)});
       if(options.length>=80)break;
     }
-  }else{
+  }else if(!(task?.leg||task)?.researchEndpoints){
     const texts=Array.isArray(capture?.cards)?capture.cards:[];
     // Legacy/unstructured snippets are available for manual review but are
     // never considered proof of an exact station match.
@@ -151,7 +162,7 @@ export function parseTrainCapture(capture,task){
       if(options.length>=40)break;
     }
   }
-  return {key:trainResearchKey(task.leg||task),sourceUrl,options:options.sort((a,b)=>a.fareEur-b.fareEur),
+  return {key:trainResearchKey(task.fallbackFor||task.leg||task),sourceUrl,options:options.sort((a,b)=>a.fareEur-b.fareEur),
     journeyCardsSeen:journeys.length,excludedStationMismatch,
     capturedAt:new Date().toISOString(),quoteStatus:'indicative'};
 }
@@ -169,7 +180,7 @@ export function captureMatchesTrainSearch(capture,task){
     // require user review; do not infer the date from the opened tab.
     if(actual.protocol!=='https:' ||
        actual.hostname.replace(/^www\./,'')!==expected.hostname.replace(/^www\./,''))return false;
-    return ['departurePosTerm','arrivalPosTerm','departureDate','travelMode'].every(field=>
+    return ['departurePosTerm','arrivalPosTerm','departureDate','travelMode',...['departurePos','arrivalPos'].filter(field=>expected.searchParams.has(field)||actual.searchParams.has(field))].every(field=>
       Boolean(actual.searchParams.get(field)) &&
       actual.searchParams.get(field)===expected.searchParams.get(field));
   }catch{return false;}
@@ -187,7 +198,7 @@ export function automaticTrainSearchEvidence(capture,task,{openedUrl=''}={}) {
     actual=new URL(capture?.sourceUrl);
   } catch {return null;}
   if(actual.protocol!=='https:' ||
-     !['omio.com','www.omio.com'].includes(actual.hostname))return null;
+     !['omio.com','www.omio.com'].includes(actual.hostname)||isOmioHomepage(actual.href))return null;
   const expectedDate=(task?.leg||task)?.date;
   const date=new Date(`${expectedDate}T12:00:00Z`);
   if(Number.isNaN(date.getTime()) || date.toISOString().slice(0,10)!==expectedDate)return null;
@@ -199,7 +210,7 @@ export function automaticTrainSearchEvidence(capture,task,{openedUrl=''}={}) {
   if(visibleDate && visibleDate!==dayText &&
      visibleDate!==`${dayText}, ${date.getUTCFullYear()}`)return null;
   // A redirect must not silently change any still-visible search parameters.
-  for(const field of ['departurePosTerm','arrivalPosTerm','travelMode']) {
+  for(const field of ['departurePosTerm','arrivalPosTerm','departurePos','arrivalPos','travelMode']) {
     const shown=actual.searchParams.get(field);
     if(shown!==null && shown!==expected.searchParams.get(field))return null;
   }
@@ -207,13 +218,15 @@ export function automaticTrainSearchEvidence(capture,task,{openedUrl=''}={}) {
     const shown=actual.searchParams.get(field);
     if(shown!==null && shown!==expectedDate)return null;
   }
+  if((task?.leg||task)?.researchEndpoints && (!Array.isArray(capture?.journeys)||capture.cardSource!=='omio_result_cards'||!parseTrainCapture(capture,task).options.length))return null;
   if(captureMatchesTrainSearch(capture,task))
     return {source:'dated_url',requestedDate:expectedDate,yearIndependentlyVerified:true};
   // The initial URL comes from chrome.tabs.create in RouteWise, not the site.
   if(openedUrl!==expected.toString() || !visibleDate ||
      !Array.isArray(capture?.journeys) || capture.cardSource!=='omio_result_cards')return null;
-  // A matching result card is essential, not a nearby-city fare or page headline.
-  if(!parseTrainCapture(capture,task).options.some(item=>item.stationMatch &&
+  // Require an exact endpoint match or a labeled partial airport journey,
+  // never an arbitrary nearby-city fare or page headline.
+  if(!parseTrainCapture(capture,task).options.some(item=>(item.stationMatch||item.endpointMatch) &&
       item.departureClock && item.arrivalClock))return null;
   return {source:'dated_link_and_visible_day',requestedDate:expectedDate,
     visibleDate,yearIndependentlyVerified:visibleDate.includes(String(date.getUTCFullYear()))};
@@ -232,5 +245,19 @@ export function indicativeTrainQuote(cache,leg){
   const item=record?.selected;
   return record?.quoteStatus==='indicative' && Number.isFinite(item?.fareEur)&&item.fareEur>0
     ? {fareEur:item.fareEur,sourceUrl:record.sourceUrl,capturedAt:record.capturedAt,
-      departureClock:item.departureClock||'',arrivalClock:item.arrivalClock||''}:null;
+      departureClock:item.departureClock||'',arrivalClock:item.arrivalClock||'',
+      fromStation:item.fromStation||'',toStation:item.toStation||'',duration:item.duration||'',changes:item.changes||'',operator:item.operator||'',
+      ...((item.alternativeRoute===true||item.cityFallback===true)?{alternativeRoute:item.alternativeRoute===true,cityFallback:item.cityFallback===true,transferRequired:true,fromDistanceKm:item.fromDistanceKm??null,toDistanceKm:item.toDistanceKm??null}:{})}:null;
+}
+
+// One bounded retry, only for an unresolved airport search. A review/date
+// mismatch, user stop, or successful primary search must never be retried.
+export async function runAirportFirstTrainSearch(task,{attempt,shouldStop=()=>false,onFallback=()=>{}}){
+  const result=await attempt(task);
+  const fallback=airportCityFallback(task);
+  if(!result?.ok&&result?.retryCity&&fallback&&!shouldStop()){
+    onFallback(fallback);
+    return await attempt(fallback);
+  }
+  return result;
 }

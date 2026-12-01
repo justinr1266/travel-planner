@@ -108,3 +108,21 @@ test('perpetually changing cards are returned for review, not auto-saved',async(
   assert.equal(result.status,'review');
   assert.ok(result.capture.journeys.length);
 });
+
+test('a settled Omio homepage redirect is distinct from no matching train service',async()=>{
+  const clock=fakeClock();
+  const home=page([],{sourceUrl:'https://www.omio.com/',cardSource:'text_fallback'});
+  const result=await waitForStableTrainResults({read:async()=>home,now:clock.now,sleep:clock.sleep,
+    timeoutMs:25000,pollMs:1000,settleMs:4000,stableReads:3});
+  assert.equal(result.status,'homepage_redirect');
+  assert.equal(result.capture,undefined);
+  assert.ok(clock.time()>=4000&&clock.time()<25000);
+});
+test('a transient homepage does not interrupt a search that subsequently resolves',async()=>{
+  const clock=fakeClock();let count=0;
+  const home=page([],{sourceUrl:'https://omio.com/',cardSource:'text_fallback'});
+  const result=await waitForStableTrainResults({read:async()=>count++<2?home:page(),now:clock.now,sleep:clock.sleep,
+    timeoutMs:25000,pollMs:1000,settleMs:4000,stableReads:3});
+  assert.equal(result.status,'ready');
+  assert.equal(result.capture.journeys[0].priceText,'€19');
+});

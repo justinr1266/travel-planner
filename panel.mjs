@@ -9,7 +9,7 @@ import { protectReviewedTrip } from './trip-consistency.mjs';
 import { googleFlightsRoundTripUrl, findRoundTripPairs } from './search-links.mjs';
 import {TRAVEL_MODES, TERMINAL_KINDS, modeLabel, draftFromRoute, insertedTransfer, buildManualRoute, manualRouteForTrip} from './multimodal.mjs';
 import {transportSearch} from './transport-links.mjs';
-import {expandRoutesWithGround} from './ground-routes.mjs';
+import {expandHybridGround} from './hybrid-ground.mjs';
 import {connectionWindows,validatedFlightTime,validatedGroundTime} from './connection-windows.mjs';
 import {connectionPanelData,connectionOverview} from './connection-view.mjs';
 import {parseFlightSelection,buildReviewedFlight} from './flight-research.mjs';
@@ -21,7 +21,9 @@ import {googleFlightsSearchUrl} from './search-links.mjs';
 import {runFlightImportQueue} from './research-queue.mjs';
 import {runBestRouteWorkflow} from './best-routes-workflow.mjs';
 import {excludeUnavailableFlightRoutes,hasNoFlightsResult} from './flight-availability.mjs';
-import {trainResearchTasks,trainResearchKey,trainSearchUrl,parseTrainCapture,checkedTrainQuote,automaticTrainSearchEvidence,indicativeTrainQuote} from './train-research.mjs';
+import {trainResearchTasks,trainResearchKey,trainSearchUrl,parseTrainCapture,checkedTrainQuote,automaticTrainSearchEvidence,indicativeTrainQuote,runAirportFirstTrainSearch} from './train-research.mjs';
+import {airportCityFallback} from './train-endpoints.mjs';
+import {resolveRailAlternatives} from './resolved-rail-routes.mjs';
 import {waitForStableTrainResults} from './train-import-readiness.mjs';
 import {suggestedTransferTime,localTransitTimeToISO,validDatedTransitResult,routeTransferQuoteKey} from './google-ground-routes.mjs';
 import {ticketKey,pairedFlightLegs,pairContainingLeg,matchingTicketSelection,matchingTicketsForRoute,ticketsUsingLeg,replaceTicketsForPair,buildRoundTripTicket} from './roundtrip-tickets.mjs';
@@ -51,6 +53,7 @@ const GOOGLE_ROUTES_ENABLED=false; // Temporary: never call billable Routes API.
 let trainCache = {}; // User-checked, indicative rail-search quotes, not booked tickets.
 let trainCapture = null;
 let trainTaskKey = null;
+let trainReviewTask = null;
 let trainResearchTabId = null;
 let trainImportBusy = false;
 let trainBatchBusy = false;
@@ -103,7 +106,8 @@ function status(message) {
 function generationStatus(message) { $('generationStatus').textContent = message; status(message); }
 function localDate() { const d=new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
 function candidatePool() { return sessionCleared ? [] : [...routes, ...manualRoutes.filter(route=>manualRouteForTrip(route,trip))]; }
-function visibleRoutes() { return sessionCleared ? [] : excludeUnavailableFlightRoutes(candidatePool(),unavailableFlights); }
+function visibleBaseRoutes() { return sessionCleared ? [] : excludeUnavailableFlightRoutes(candidatePool(),unavailableFlights); }
+function visibleRoutes() { return sessionCleared ? [] : excludeUnavailableFlightRoutes(candidatePool(),unavailableFlights).map(route=>resolveRailAlternatives(route,trainCache)); }
 function candidateKey(t) {return JSON.stringify([t.origin,t.destination,t.requestedRegion,t.startDate,t.endDate,t.request]);}
 function hubKey(t,maxConnections) {return JSON.stringify([t.origin,t.preferred,t.destination,t.startDate,t.endDate,t.request,maxConnections]);}
 function placeName(code) { return visibleRoutes().find(r=>r.places?.[code])?.places?.[code] || airportName(code); }
@@ -142,7 +146,7 @@ function clearPriceImportSessionState() {
   flightResearch = {};
   broadCache = {};
   trainCache = {};
-  trainCapture = null; trainTaskKey = null; trainResearchTabId = null;
+  trainCapture = null; trainTaskKey = null; trainReviewTask = null; trainResearchTabId = null;
   flightTimes = {}; // Imported and manually checked flight times must not leak between tests.
   groundQuotes={}; // Transit estimates must not leak between price-import tests.
   pendingFlightCapture = null;
@@ -405,7 +409,7 @@ function render() {
     const routeTickets=matchingTicketsForRoute(route,roundTripTickets);
     const ticketByIndex=new Map(routeTickets.flatMap(match=>[[match.outboundIndex,{...match,position:'outbound'}],[match.returnIndex,{...match,position:'return'}]]));
     const routeDescription=route.networkEvidence
-      ? `GTFS ${route.networkEvidence.dateVerified?'scheduled ground time':'route pattern'}`
+      ? route.legs.some(l=>l.resolvedOmioAlternative)?'Omio nearby-station journey · airport transfer unresolved':route.networkEvidence.kind==='gtfs_corridor'?'GTFS corridor · rail service not yet researched':route.networkEvidence.kind==='geographic_plausibility'?'Geographic candidate · rail service not yet researched':`GTFS ${route.networkEvidence.dateVerified?'scheduled ground time':'route pattern'}`
       :route.manual?'Custom multimodal route':route.legs.length===2?'Basic flight route':'Connecting flight pattern';
     const legs = route.legs.map((leg, legIndex) => {
       const offer = offers[leg.key];
@@ -431,7 +435,7 @@ function render() {
       const cost=shared ? `<div class="leg-pricing ticket-covered">${ticketMatch.position==='outbound'?`${money(shared.totalEur)} · linked round-trip ticket`:'Covered by linked round-trip ticket'}<div class="ticket-link">${escapeHtml(shared.seller)} · covers ${escapeHtml(shared.outbound.date)} and ${escapeHtml(shared.returning.date)}</div></div>`
         :offer?`<div class="leg-pricing">${money(offer.fare + offer.bagFee + offer.transferCost)}</div>`:
          googleFare!==null?`<div class="leg-pricing">${money(googleFare)} · Google transit estimate</div>`:'<span class="tag">Unpriced</span>';
-      const trainHint=leg.mode==='train'&&!offer?indicativeTrainQuote(trainCache,leg):null;
+      const trainHint=leg.mode==='train'?indicativeTrainQuote(trainCache,leg):null;
       const research=flightResearch[leg.key];
       const sourceUrl=shared?.sourceUrl || offer?.source || research?.sourceUrl || '';
       const source=sourceUrl ? `<a class="link" target="_blank" rel="noopener noreferrer" href="${escapeHtml(sourceUrl)}">Reviewed source ↗</a>` : '';
@@ -442,13 +446,13 @@ function render() {
         `<button class="secondary" data-roundtrip-route="${escapeHtml(route.id)}" data-roundtrip-index="${legIndex}" title="Search ${escapeHtml(leg.from)} to ${escapeHtml(leg.to)} on ${escapeHtml(leg.date)} and return ${escapeHtml(route.legs[returnIndex].date)}">Round trip ↗</button>`;
       const ticketButton=returnIndex===undefined?'':`<button class="secondary" data-price-roundtrip-route="${escapeHtml(route.id)}" data-price-roundtrip-index="${legIndex}">${shared?'Edit linked ticket €':'Price as round trip €'}</button>`;
       const returnNote = returnIndex === undefined ? '' : `<div class="leg-meta">Return: ${dateDisplay(route.legs[returnIndex].date)} · ${escapeHtml(airportName(leg.to))} → ${escapeHtml(airportName(leg.from))}</div>`;
-      const trainQuoteNote=trainHint?`<div class="leg-meta">Indicative train quote ${money(trainHint.fareEur)} · research only, not a checked booking price</div>`:'';
+      const trainQuoteNote=trainHint?`<div class="leg-meta">Indicative train quote ${money(trainHint.fareEur)} · ${escapeHtml(trainHint.fromStation||'Station unresolved')} ${escapeHtml(trainHint.departureClock)} → ${escapeHtml(trainHint.toStation||'Station unresolved')} ${escapeHtml(trainHint.arrivalClock)} · research only${trainHint.transferRequired?' · airport transfer not included':''}</div>`:'';
       const flightTimeNote=leg.mode==='flight' && !windowsByFlight.has(legIndex) && offer?.departureClock
         ? `<div class="leg-meta">Saved departure: ${escapeHtml(offer.departureClock)} (${escapeHtml(offer.departureTimezone||'time zone unspecified')})</div>`:'';
       const check=windowsByFlight.get(legIndex);
       return `${check?connectionCardHtml(check,leg):''}<div class="leg${lastSavedFareKey===leg.key||lastSavedTicketKeys.includes(leg.key)?' leg-updated':''}" data-leg-key="${escapeHtml(leg.key)}">
         <div><div class="leg-title">${escapeHtml(placeName(leg.from))} → ${escapeHtml(placeName(leg.to))}</div>
-        <div class="leg-meta">${dateDisplay(leg.date)} · ${escapeHtml(modeLabel(leg.mode))}${leg.evidence==='gtfs_scheduled'?' · GTFS scheduled (ground leg only)':leg.evidence==='gtfs_trip_pattern'?' · GTFS trip pattern (date unverified)':leg.evidence==='transfer_needed'?' · transfer required (unverified)':''}${leg.fromKind && leg.mode !== 'flight' && !leg.evidence ? ' · user-entered terminal' : ''}</div>${leg.evidence==='gtfs_scheduled'?`<div class="leg-meta">${escapeHtml(leg.departureLocal)} → ${escapeHtml(leg.arrivalLocal)} (${escapeHtml(leg.scheduleTimezone||'feed-local')})</div>`:''}${returnNote}${flightTimeNote}${trainQuoteNote}${cost}${researchNote}${source}</div>
+        <div class="leg-meta">${dateDisplay(leg.date)} · ${escapeHtml(modeLabel(leg.mode))}${leg.evidence==='omio_alternative'?' · Omio nearby-station option (indicative)':leg.evidence==='rail_search_pending'?' · station discovery / schedule unverified':leg.evidence==='gtfs_scheduled'?' · GTFS scheduled (ground leg only)':leg.evidence==='gtfs_trip_pattern'?' · GTFS trip pattern (date unverified)':leg.evidence==='transfer_needed'?' · transfer required (unverified)':''}${leg.fromKind && leg.mode !== 'flight' && !leg.evidence ? ' · user-entered terminal' : ''}</div>${leg.evidence==='gtfs_scheduled'?`<div class="leg-meta">${escapeHtml(leg.departureLocal)} → ${escapeHtml(leg.arrivalLocal)} (${escapeHtml(leg.scheduleTimezone||'feed-local')})</div>`:''}${Number.isFinite(leg.omioDistanceKm)?`<div class="leg-meta">Omio reports +${escapeHtml(leg.omioDistanceKm)} km from requested airport · transfer date/time and fare not verified</div>`:''}${returnNote}${flightTimeNote}${trainQuoteNote}${cost}${researchNote}${source}</div>
         <div class="leg-actions">
           <button class="secondary" data-search="${escapeHtml(leg.key)}">${leg.mode === 'flight' ? 'One way ↗' : leg.mode === 'transfer' ? 'Directions ↗' : `Find ${escapeHtml(leg.mode)} ↗`}</button>${roundTripButton}${ticketButton}
           ${leg.mode==='flight'?`<button class="ghost" data-import-flight="${escapeHtml(leg.key)}">Import flight</button>`:''}
@@ -459,7 +463,7 @@ function render() {
     const dests = [route.legs[0].from,...route.legs.map(l=>l.to)].map(placeName).join(' → ');
     return `<article class="route ${summary.complete?'route-complete':''}">
       <div class="route-head"><div><h3>${i+1}. ${escapeHtml(route.name)}</h3><p>${escapeHtml(routeDescription)}</p>
-      <button class="secondary route-copy" data-copy-route="${escapeHtml(route.id)}">${route.manual?'Edit multimodal route':'Make multimodal copy'}</button>
+      ${route.legs.some(l=>l.researchEndpoints)?'<p class="helper">Rail search endpoints are unresolved; create a custom route with actual stations after researching.</p>':`<button class="secondary route-copy" data-copy-route="${escapeHtml(route.id)}">${route.manual?'Edit multimodal route':'Make multimodal copy'}</button>`}
       ${route.networkEvidence?.sourceUrl?`<a class="link" target="_blank" rel="noopener noreferrer" href="${escapeHtml(route.networkEvidence.sourceUrl)}">GTFS source ↗</a>`:''}
       ${route.networkEvidence?.attribution?`<p class="helper">${escapeHtml(route.networkEvidence.attribution)}</p>`:''}
       ${route.manual?`<button class="danger route-copy" data-remove-manual="${escapeHtml(route.id)}">Remove</button>`:''}</div>
@@ -469,7 +473,7 @@ function render() {
 }
 // Independent rail research workflow. Prices from result cards remain indicative
 // until a traveler confirms the exact one-way itinerary and ticket conditions.
-function trainTasks(){return trainResearchTasks(visibleRoutes());}
+function trainTasks(){return trainResearchTasks(visibleBaseRoutes());}
 function trainPanel(){
   let panel=$('trainResearch');
   if(panel)return panel;
@@ -495,7 +499,7 @@ function trainEditor(){
   editor.id='trainImport';editor.className='card offer-editor';editor.hidden=true;
   editor.innerHTML=`<div class="editor-title"><h2>Import a train search</h2><button class="ghost" id="trainImportClose" type="button">Close</button></div>
     <p id="trainImportLeg" class="helper"></p>
-    <p class="helper">Search results are not verified booking prices. Check the correct stations, travel date, one-way trip, operator, passenger count and ticket conditions before importing.</p>
+    <p class="helper">Search results are not verified booking prices. Check the requested cities/airports and actual stations, travel date, one-way trip, operator, passenger count and ticket conditions before importing.</p>
     <div class="import-actions"><button class="secondary" id="trainImportOpen" type="button">Open train search ↗</button><button class="secondary" id="trainImportCapture" type="button">Capture visible train results</button></div>
     <p id="trainImportStatus" class="helper" role="status"></p>
     <label for="trainImportSource">Train search URL</label><input id="trainImportSource" type="url" placeholder="https://www.omio.com/…" />
@@ -510,17 +514,17 @@ function trainEditor(){
   $('trainImportOpen').addEventListener('click',()=>{const task=trainTasks().find(t=>t.key===trainTaskKey);if(task)void openAndImportTrain(task);});
   $('trainImportCapture').addEventListener('click',()=>{void captureTrainTab();});
   $('trainImportParse').addEventListener('click',()=>{
-    const task=trainTasks().find(t=>t.key===trainTaskKey);if(!task)return;
+    const task=activeTrainReviewTask();if(!task)return;
     trainCapture={sourceUrl:$('trainImportSource').value,cards:[$('trainImportText').value]};
     displayTrainCapture(task,trainCapture);
   });
   $('trainImportChoice').addEventListener('change',()=>{
-    const task=trainTasks().find(t=>t.key===trainTaskKey);if(!task||!trainCapture)return;
+    const task=activeTrainReviewTask();if(!task||!trainCapture)return;
     try{$('trainImportFare').value=parseTrainCapture(trainCapture,task).options[Number($('trainImportChoice').value)]?.fareEur??'';}
     catch{$('trainImportFare').value='';}
   });
   async function saveTrain({checked}){
-    const task=trainTasks().find(t=>t.key===trainTaskKey);
+    const task=activeTrainReviewTask();
     if(!task)return;
     try{
       if(!$('trainImportConfirmed').checked)throw new Error('Check the provider page and confirm the exact one-way train search first.');
@@ -529,9 +533,12 @@ function trainEditor(){
       const sourceUrl=$('trainImportSource').value.trim();
       const parsed=trainCapture ? parseTrainCapture({...trainCapture,sourceUrl},task):null;
       if(!parsed?.sourceUrl)throw new Error('Use the original Omio/Trainline source URL.');
-      const option=parsed.options.find(x=>x.fareEur===Math.round(amount*100)/100);
+      const selectedIndex=Number($('trainImportChoice').value);
+      const selectedOption=parsed.options[selectedIndex];
+      const option=selectedOption?.fareEur===Math.round(amount*100)/100?selectedOption:parsed.options.find(x=>x.fareEur===Math.round(amount*100)/100);
       if(!option)throw new Error('This price must match a captured train journey card. Re-capture or paste that card.');
       if(checked){
+        if(task.leg.researchEndpoints)trainCache[task.key]={...parsed,selected:{...option},quoteStatus:'indicative'};
         // Save the reviewed fare for every identical station/date train leg.
         // GTFS feed IDs can differ even when the operator search is identical.
         let count=0;
@@ -559,27 +566,32 @@ function renderTrainResearch(){
   panel.hidden=!tasks.length;
   if(!tasks.length)return;
   panel.innerHTML=`<div class="broad-title"><h3>05 · Train research</h3><span class="tag">User-reviewed</span></div>
-    <p class="helper">Open a dated Omio train search, inspect the actual results, then import its visible EUR prices. Cached quotes are indicative; only a separately checked fare counts as a recorded price. Google Routes API calls are paused.</p>
-    <p class="helper">${tasks.length} unique station-to-station search(es) · ${tasks.filter(t=>trainCache[t.key]).length} indicative quotes cached</p>
+    <p class="helper">Open a dated Omio train search to discover actual stations and fares. Same-day flight connections use airport-target searches first, with a city search fallback when no matching results are available. Nearby-station cards with explicit distance evidence add separate unresolved airport transfers. Cached quotes are indicative; only a separately checked fare counts as a recorded price. Google Routes API calls are paused.</p>
+    <p class="helper">${tasks.length} unique rail search(es) · ${tasks.filter(t=>trainCache[t.key]).length} indicative quotes cached</p>
     <div class="import-actions"><button id="trainImportAll" class="primary" type="button" ${trainImportBusy||trainBatchBusy?'disabled':''}>Import all missing train searches ↗</button>${trainBatchBusy?'<button id="trainBatchStop" class="secondary" type="button">Stop research</button>':''}</div>
     <div class="broad-searches">${tasks.map(task=>{
       const quote=indicativeTrainQuote(trainCache,task.leg);
       return `<div class="broad-task"><div><strong>${escapeHtml(task.from)} → ${escapeHtml(task.to)} · ${escapeHtml(task.date)}</strong>
-      <small>${quote?`${money(quote.fareEur)} indicative · ${escapeHtml(quote.capturedAt)}`:'Not researched'} · used by ${task.routeCount} itinerary(ies)</small></div>
+      <small>${quote?`${money(quote.fareEur)} indicative · ${escapeHtml(quote.capturedAt)}`:'Not researched'} · used by ${task.routeCount} itinerary(ies)${(task.leg.airportTargeted||task.leg.optionalAirportSearch)?' · airport first':''}${quote?.cityFallback?' · city fallback; transfer required':quote?.transferRequired?' · nearby station; transfer required':''}</small></div>
       <div><button class="secondary" data-train-open="${escapeHtml(task.key)}">Open and import ↗</button>
       <button class="ghost" data-train-capture="${escapeHtml(task.key)}">Review/import</button>
       ${quote?`<button class="ghost" data-train-clear="${escapeHtml(task.key)}">Clear</button>`:''}</div></div>`;
     }).join('')}</div>`;
   trainEditor();
 }
+function activeTrainReviewTask(){
+  const base=trainTasks().find(t=>t.key===trainTaskKey);
+  return base&&(trainReviewTask?.key===base.key?trainReviewTask:base);
+}
 function openTrainImport(key){
-  const task=trainTasks().find(t=>t.key===key);
-  if(!task){status('No matching train leg exists in the current itineraries.');return;}
+  const base=trainTasks().find(t=>t.key===key);
+  if(!base){status('No matching train leg exists in the current itineraries.');return;}
   const editor=trainEditor();
-  if(trainTaskKey!==key){trainCapture=null;trainResearchTabId=null;}
+  if(trainTaskKey!==key){trainCapture=null;trainResearchTabId=null;trainReviewTask=null;}
   trainTaskKey=key;
+  const task=activeTrainReviewTask()||base;
   editor.hidden=false;
-  $('trainImportLeg').textContent=`${task.from} → ${task.to} · ${task.date}`;
+  $('trainImportLeg').textContent=`${task.from} → ${task.to} · ${task.date}${task.fallbackFor?' · city fallback; airport transfer required':''}`;
   $('trainImportSource').value=trainCapture?.sourceUrl || trainSearchUrl(task);
   $('trainImportStatus').textContent='Open the prefilled train search. Check the results, then capture the visible journey cards or paste one card.';
   $('trainImportConfirmed').checked=false;
@@ -593,19 +605,19 @@ function displayTrainCapture(task,capture){
     const parsed=parseTrainCapture(capture,task);
     $('trainImportSource').value=parsed.sourceUrl;
     const select=$('trainImportChoice');select.replaceChildren();
-    parsed.options.forEach((o,i)=>select.add(new Option(`${money(o.fareEur)} · ${o.departureClock||'time unknown'} → ${o.arrivalClock||'time unknown'}${o.operator?' · '+o.operator:''}${o.changes?' · '+o.changes:''}${o.toStation?' · '+o.toStation:''}`,String(i))));
+    parsed.options.forEach((o,i)=>select.add(new Option(`${money(o.fareEur)} · ${o.departureClock||'time unknown'} → ${o.arrivalClock||'time unknown'}${o.operator?' · '+o.operator:''}${o.changes?' · '+o.changes:''}${o.toStation?' · '+o.toStation:''}${o.transferRequired?' · airport transfer required'+(o.fromDistanceKm!==null?' (origin +'+o.fromDistanceKm+' km)':'')+(o.toDistanceKm!==null?' (arrival +'+o.toDistanceKm+' km)':''):''}`,String(i))));
     if(parsed.options.length){select.value='0';$('trainImportFare').value=parsed.options[0].fareEur;}
     else{$('trainImportFare').value='';select.add(new Option('No EUR-priced journey cards found',''));}
     $('trainImportConfirmed').checked=false;
     $('trainImportStatus').textContent=parsed.options.length
-      ? `Found ${parsed.options.length} ${parsed.journeyCardsSeen?'exact-station matching':'possible'} EUR-priced train journey(s)${parsed.excludedStationMismatch?`; excluded ${parsed.excludedStationMismatch} journey(s) to different stations`:''}. Confirm date, passenger, seat and fare conditions before saving.`
+      ? `Found ${parsed.options.length} ${parsed.journeyCardsSeen?'endpoint-matching':'possible'} EUR-priced train journey(s)${parsed.excludedStationMismatch?`; excluded ${parsed.excludedStationMismatch} journey(s) to different stations`:''}. Confirm date, passenger, seat and fare conditions before saving.`
       : parsed.excludedStationMismatch
         ? `No journeys match the requested stations. Excluded ${parsed.excludedStationMismatch} result(s) arriving at or departing from a different station.`
         : 'No recognizable EUR train journey cards. Complete the search on the provider page, capture again, or paste one journey card.';
   }catch(error){$('trainImportStatus').textContent=error.message;}
 }
 async function captureTrainTab(){
-  const task=trainTasks().find(t=>t.key===trainTaskKey);
+  const task=activeTrainReviewTask();
   if(!task)return;
   let tabId=trainResearchTabId;
   if(!Number.isInteger(tabId)){
@@ -618,9 +630,8 @@ async function captureTrainTab(){
     displayTrainCapture(task,reply);
   }catch(error){$('trainImportStatus').textContent='Train results are not ready. Finish loading the Omio results page, then click Capture visible train results. You can also paste a single journey card.';}
 }
-async function openAndImportTrain(task){
-  if(trainImportBusy)return {ok:false,error:'Another train search is active'};
-  trainImportBusy=true;
+async function attemptTrainSearch(task){
+  trainTaskKey=task.key;trainReviewTask=task;trainCapture=null;trainResearchTabId=null;
   openTrainImport(task.key);
   try{
     const openedUrl=trainSearchUrl(task);
@@ -642,7 +653,7 @@ async function openAndImportTrain(task){
         const secs=Math.round(elapsedMs/1000);
         if(secs===0 || secs%6<2){
           $('trainImportStatus').textContent=settling
-            ? `Omio: ${journeysSeen} priced journey card(s), ${matchingSeen} exact-station match(es). Waiting for matching fares to settle… (${secs}s)`
+            ? `Omio: ${journeysSeen} priced journey card(s), ${matchingSeen} matching endpoint(s). Waiting for matching fares to settle… (${secs}s)`
             : `Waiting for readable Omio results… (${secs}s / 90s). No fare has been saved.`;
         }
       }
@@ -650,6 +661,11 @@ async function openAndImportTrain(task){
     if(wait.status==='stopped'){
       $('trainImportStatus').textContent='Train batch stopped. The current search tab remains open; no fare was saved.';
       return {ok:false,tabId:tab.id,error:'Stopped by user'};
+    }
+    if(wait.status==='homepage_redirect'){
+      const airportNote=airportCityFallback(task)?' Trying the corresponding city-to-city search.':'';
+      $('trainImportStatus').textContent=`Omio redirected this search to its homepage instead of a results page. The search terms may not resolve; no fare was saved.${airportNote}`;
+      return {ok:false,tabId:tab.id,error:'Omio homepage redirect (search unresolved)',retryCity:true};
     }
     if(wait.status==='review'){
       // Results appeared but never stabilized; preserve them for an explicit
@@ -660,7 +676,7 @@ async function openAndImportTrain(task){
     }
     if(wait.status!=='ready'){
       $('trainImportStatus').textContent='No readable Omio journey cards appeared within 90 seconds. The batch is paused. Finish loading the tab, then click Capture visible train results; no price was saved.';
-      return {ok:false,tabId:tab.id,error:'Train results not ready'};
+      return {ok:false,tabId:tab.id,error:'Train results not ready',retryCity:true};
     }
     const reply=wait.capture;
     displayTrainCapture(task,reply);
@@ -670,15 +686,15 @@ async function openAndImportTrain(task){
       return {ok:false,tabId:tab.id,error:'Train result layout needs review'};
     }
     if(!parsed.options.length){
-      $('trainImportStatus').textContent=`Omio loaded ${parsed.journeyCardsSeen} journey(s), but none match both ${task.from} and ${task.to} with a readable EUR price and times. Do not import a different station. The train queue is paused.`;
-      return {ok:false,tabId:tab.id,error:'Different stations or no matching fares'};
+      $('trainImportStatus').textContent=`Omio loaded ${parsed.journeyCardsSeen} journey(s), but none match both ${task.from} and ${task.to} with a readable EUR price and times. Do not import a journey outside the requested endpoints. ${airportCityFallback(task)?'Trying the city search and separate transfer instead.':'The train queue is paused.'}`;
+      return {ok:false,tabId:tab.id,error:'Different stations or no matching fares',retryCity:true};
     }
     const evidence=automaticTrainSearchEvidence(reply,task,{openedUrl});
     if(!evidence){
-      $('trainImportStatus').textContent=`Omio returned ${parsed.options.length} exact-station fare(s), but the requested day could not be matched to the opened search. Check ${task.date} and both stations, then manually confirm and cache the quote. Batch paused.`;
+      $('trainImportStatus').textContent=`Omio returned ${parsed.options.length} endpoint-matching fare(s), but the requested day could not be matched to the opened search. Check ${task.date} and both stations, then manually confirm and cache the quote. Batch paused.`;
       return {ok:false,tabId:tab.id,error:'Provider search/date needs review'};
     }
-    const timed=parsed.options.filter(option=>option.stationMatch&&option.departureClock&&option.arrivalClock);
+    const timed=parsed.options.filter(option=>(option.stationMatch||option.endpointMatch)&&option.departureClock&&option.arrivalClock);
     if(!timed.length){
       $('trainImportStatus').textContent='Omio journey times could not be verified. Review a specific train manually before saving. The queue is paused.';
       return {ok:false,tabId:tab.id,error:'Times need review'};
@@ -688,11 +704,19 @@ async function openAndImportTrain(task){
     const dateNote=evidence.yearIndependentlyVerified
       ? 'Date matched on the results page.'
       : 'Month/day matched Omio; year comes from the original dated link and is not independently verified.';
-    status(`Auto-cached indicative ${money(timed[0].fareEur)} for ${task.from} → ${task.to}. ${dateNote} Check the provider before booking.`);
+    status(`Auto-cached indicative ${money(timed[0].fareEur)} for ${task.from} → ${task.to}. ${dateNote}${timed[0].transferRequired?' Airport transfer required; its fare and time are not included.':''} Check the provider before booking.`);
     return {ok:true,tabId:tab.id};
   }catch(error){
     $('trainImportStatus').textContent=`Train search: ${error.message}. Queue paused; no fare was saved.`;
     return {ok:false,error:error.message};
+  }
+}
+async function openAndImportTrain(task){
+  if(trainImportBusy)return {ok:false,error:'Another train search is active'};
+  trainImportBusy=true;
+  try{
+    return await runAirportFirstTrainSearch(task,{attempt:attemptTrainSearch,shouldStop:()=>trainBatchStop,
+      onFallback:fallback=>status(`Airport search unresolved; retrying ${fallback.from} → ${fallback.to}. Any airport transfer remains unpriced.`)});
   }finally{trainImportBusy=false;renderTrainResearch();}
 }
 async function importAllTrains({fromWorkflow=false}={}){
@@ -733,7 +757,7 @@ function renderBroadResearch(){
   $('showGoogleFlightsOverlay').disabled=importing;
   $('broadStopImport').hidden=!broadBatchRunning;
   $('broadStopImport').disabled=broadBatchCancelRequested;
-  $('broadStats').textContent=`${tasks.length} unique one-way flight searches · ${matched.length} cached · ${pending.length} pending · ${trainResearchTasks(visibleRoutes()).length} unique train search(es) below`;
+  $('broadStats').textContent=`${tasks.length} unique one-way flight searches · ${matched.length} cached · ${pending.length} pending · ${trainTasks().length} unique train search(es) below`;
   const excludedTasks=researchTasks(candidatePool()).filter(task=>hasNoFlightsResult(task.key,unavailableFlights));
   $('broadSearches').innerHTML=tasks.length?tasks.map(task=>{
     const record=broadCache[task.key];
@@ -1198,12 +1222,12 @@ async function generateCandidateRoutes() {
       });
       const data=await response.json();
       if(!response.ok)throw new Error(data.error||`Ground network HTTP ${response.status}`);
-      nextRoutes=expandRoutesWithGround(plan,flightRoutes,data.alternatives||[],{maxRoutes:5,bufferMinutes:Number(next.connectionBuffer)||180});
+      nextRoutes=expandHybridGround(plan,flightRoutes,data.alternatives||[],{maxRoutes:5,bufferMinutes:Number(next.connectionBuffer)||180});
       const modeCount=nextRoutes.filter(route=>route.networkEvidence).length;
-      if(modeCount){const dateCount=nextRoutes.filter(route=>route.networkEvidence?.dateVerified).length;groundNotice=` ${modeCount} mixed-mode, ${dateCount} with a dated GTFS timetable.`;}
-      else if(!data.hasNetwork)groundNotice=' No GTFS feeds loaded. Optional: npm run sync:transit (see README).';
+      if(modeCount){groundNotice=` ${modeCount} mixed-mode possibilities; rail endpoints and fares require Omio research.`;}
+      else if(!data.hasNetwork)groundNotice=' No GTFS feeds loaded and no relevant same-landmass rail candidates.';
       else groundNotice=' The imported GTFS feeds did not show a relevant intercity connection.';
-    }catch(error){groundNotice=` Ground-network lookup unavailable: ${error.message}. Flight candidates preserved.`;}
+    }catch(error){nextRoutes=expandHybridGround(plan,flightRoutes,[],{maxRoutes:5,bufferMinutes:Number(next.connectionBuffer)||180});groundNotice=` GTFS lookup unavailable: ${error.message}. Geographic screening still ran.`;}
     trip=next;routes=nextRoutes;sessionCleared=false;groundQuotes={};
     $('editor').hidden=true;currentKey=null;
     await persist();render();

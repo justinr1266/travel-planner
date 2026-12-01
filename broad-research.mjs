@@ -6,6 +6,7 @@ import {connectionWindows} from './connection-windows.mjs';
 import {googleFlightsSearchUrl} from './search-links.mjs';
 import {validDatedTransitResult,routeTransferQuoteKey} from './google-ground-routes.mjs';
 import {indicativeTrainQuote} from './train-research.mjs';
+import {resolveRailAlternatives} from './resolved-rail-routes.mjs';
 
 // Deprecated: no universal train fare is applied.
 export const TRAIN_ESTIMATE_EUR=null;
@@ -121,6 +122,7 @@ function acceptByPreviousFlight(previous,leg,option){
   return {allowed:true,check:'flight_connection_meets_planning_buffer'};
 }
 export function estimateRoute(route,cache={},offers={},tickets={}, {bufferMinutes=180,groundTimes={},groundQuotes={},trainCache={}}={}){
+  route=resolveRailAlternatives(route,trainCache);
   const ticketMatches=matchingTicketsForRoute(route,tickets);
   const ticketByLeg=new Map();
   for(const match of ticketMatches){
@@ -131,7 +133,13 @@ export function estimateRoute(route,cache={},offers={},tickets={}, {bufferMinute
   let conflicts=0,uncheckedConnections=0,observedDurationMinutes=0,unknownDurations=0;
   const selected=[];
   route.legs.forEach((leg,index)=>{
-    if(leg.mode==='train')trainCount++;
+    if(leg.mode==='train'){
+      trainCount++;
+      if(leg.researchEndpoints){
+        let prev=index-1;while(prev>=0&&route.legs[prev].mode==='transfer')prev--;
+        if(route.legs[prev]?.mode==='flight'&&route.legs[prev].date===leg.date)uncheckedConnections++;
+      }
+    }
     const shared=ticketByLeg.get(index);
     const offer=offers?.[leg.key];
     const window=leg.mode==='flight'?windowForLeg(route,index,bufferMinutes,groundTimes):null;
@@ -166,7 +174,7 @@ export function estimateRoute(route,cache={},offers={},tickets={}, {bufferMinute
       const quote=indicativeTrainQuote(trainCache,leg);
       total+=quote.fareEur;estimatedCount++;
       selected.push({leg,kind:'train_estimate',costEur:quote.fareEur,
-        option:{departureClock:quote.departureClock,arrivalClock:quote.arrivalClock},
+        option:{departureClock:quote.departureClock,arrivalClock:quote.arrivalClock,fromStation:quote.fromStation,toStation:quote.toStation,operator:quote.operator},
         cacheAge:researchAge({capturedAt:quote.capturedAt})});
     }else if(leg.mode==='transfer' && validDatedTransitResult(leg,groundQuotes[routeTransferQuoteKey(route,leg)])){
       const amount=groundQuotes[routeTransferQuoteKey(route,leg)].fare.amount;
@@ -200,7 +208,7 @@ export function estimateRoute(route,cache={},offers={},tickets={}, {bufferMinute
     complete:missing===0 && conflicts===0};
 }
 export function compareBroadRoutes(routes,cache={},offers={},tickets={},opts={}){
-  return routes.map((route,index)=>({route,...estimateRoute(route,cache,offers,tickets,opts),originalIndex:index}))
+  return routes.map((candidate,index)=>{const route=resolveRailAlternatives(candidate,opts.trainCache);return {route,...estimateRoute(route,cache,offers,tickets,opts),originalIndex:index};})
     .sort((a,b)=>{
       if(a.complete!==b.complete)return a.complete?-1:1;
       if(a.conflicts!==b.conflicts)return a.conflicts-b.conflicts;

@@ -6,6 +6,15 @@
   function visible(element){return Boolean(element && element.getClientRects().length);}
   function text(element){return String(element?.innerText||element?.textContent||'').trim().replace(/\s+/g,' ');}
   function field(card,name){return text(card.querySelector(`[data-e2e="${name}"]`));}
+  function station(card,name){
+    const element=card.querySelector(`[data-e2e="${name}"]`);
+    const raw=text(element);
+    // Keep the distance attached to the departure/arrival container only.
+    // Do not assign a card-wide distance to either endpoint by guessing.
+    const match=raw.match(/\s*\+\s*(\d+(?:[.,]\d+)?)\s*km\s*$/i);
+    return {label:match?raw.slice(0,match.index).trim():raw,
+      distanceKm:match?Number(match[1].replace(',','.')):null};
+  }
   function readOmioCards(){
     if(!['omio.com','www.omio.com'].includes(location.hostname))return null;
     const elements=[...document.querySelectorAll('[data-e2e="resultCellWrapper"]')].filter(visible);
@@ -15,8 +24,9 @@
       if(journeys.length>=80)break;
       const priceText=field(element,'price');
       if(!/(€|\bEUR\b)/i.test(priceText))continue;
-      const fromStation=field(element,'departurePosition');
-      const toStation=field(element,'arrivalPosition');
+      const from=station(element,'departurePosition'),to=station(element,'arrivalPosition');
+      const fromStation=from.label,toStation=to.label;
+      const alternativeRoute=/\balternative route\b/i.test(text(element));
       const departureText=field(element,'departureTime');
       const arrivalText=field(element,'arrivalTime');
       if(!fromStation||!toStation||!departureText||!arrivalText)continue;
@@ -26,6 +36,7 @@
         fromStation:fromStation.slice(0,160),toStation:toStation.slice(0,160),
         departureText:departureText.slice(0,40),arrivalText:arrivalText.slice(0,40),
         priceText:priceText.slice(0,60),provider,
+        alternativeRoute,fromDistanceKm:from.distanceKm,toDistanceKm:to.distanceKm,
         durationText:field(element,'duration').slice(0,60),
         changesText:field(element,'numberOfChanges').slice(0,80)
       });

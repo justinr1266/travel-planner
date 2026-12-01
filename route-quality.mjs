@@ -12,6 +12,8 @@ export function candidateQuality(route,{final=null,bufferMinutes=180}={}){
   const n=route.networkEvidence;
   let points=100 - Math.max(0,flights.length-2)*20 - transfers.length*5 - ground.length*8;
   if(n?.dateVerified)points+=85; // real published train/bus/ferry schedule on date
+  else if(n?.kind==='gtfs_corridor')points+=n.corridorDated?30:20; // corridor, not the selected journey
+  else if(n?.kind==='geographic_plausibility')points+=2; // speculative search
   else if(n)points+=12; // trip pattern only, no date guarantee
   if(findRoundTripPairs(route.legs).length)points+=20; // ticket search convenience, not a price claim
   if(n?.toAirport && n.toAirport===final)points+=12; // avoid return detours when appropriate

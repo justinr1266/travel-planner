@@ -83,7 +83,11 @@ export function connectionWindows(route,offers={}, {bufferMinutes=DEFAULT_CONNEC
     const flightLocal=/^\d{4}-\d{2}-\d{2}$/.test(flight.date||'') && /^([01]\d|2[0-3]):[0-5]\d$/.test(departureClock)
       ? `${flight.date} ${departureClock}`:null;
     let status='ground_time_needed';
-    if(earliestDepartureLocal) {
+    if(ground.researchEndpoints && j>i+1){
+      // The city-level train quote does not prove station-to-airport duration.
+      // Even an entered train arrival cannot establish a flight connection.
+      status='transfer_unverified';
+    }else if(earliestDepartureLocal) {
       if(!timezone||!timezone.includes('/'))status='unknown_timezone';
       else if(flightLocal && departureTimezone!==timezone)status='different_timezones';
       else if(flightLocal)status=flightLocal>=earliestDepartureLocal?'meets_buffer':'below_buffer';
@@ -92,7 +96,7 @@ export function connectionWindows(route,offers={}, {bufferMinutes=DEFAULT_CONNEC
     }
     windows.push({groundLegIndex:i,groundKey,groundMode:ground.mode,groundTimeSource:manualArrival?'entered':scheduledArrival?'gtfs':'missing',
       flightLegIndex:j,flightFrom:flight.from,
-      groundArrivalLocal,earliestDepartureLocal,timeZoneSource:manualArrival?'entered':scheduledArrival?'gtfs':'missing',
+      groundArrivalLocal,earliestDepartureLocal:status==='transfer_unverified'?null:earliestDepartureLocal,timeZoneSource:manualArrival?'entered':scheduledArrival?'gtfs':'missing',
       timezone,flightDate:flight.date,flightLocal,departureTimezone,bufferMinutes,status});
   }
   return windows;
@@ -100,6 +104,7 @@ export function connectionWindows(route,offers={}, {bufferMinutes=DEFAULT_CONNEC
 
 export function connectionWindowText(window) {
   if(!window)return '';
+  if(window.status==='transfer_unverified')return 'The train ends in a city, not necessarily the flight airport. Verify the actual arrival station and local airport transfer before using this connection.';
   if(window.status==='ground_time_needed')return `This ${window.groundMode} connection needs an arrival time before the ${window.bufferMinutes}-minute buffer can be calculated.`;
   if(window.status==='meets_buffer') return `Time check passes: ${window.flightLocal} is after the ${window.bufferMinutes}-minute planning buffer (same time zone).`;
   if(window.status==='below_buffer')return `Time conflict: ${window.flightLocal} leaves before the ${window.earliestDepartureLocal} connection target (${window.timezone}).`;
