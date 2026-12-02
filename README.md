@@ -1,4 +1,10 @@
-# Waypoint v0.4.37 — Compact itinerary details
+# Waypoint v0.4.40 — Traveler time display
+
+Itinerary times and copied travel plans use 12-hour local-time display. Research, stored fares and schedule calculations are unchanged; pricing remains EUR.
+
+Completed itinerary cards hide optimization statistics and manual tools by default. To inspect technical details or edit a complete itinerary, expand Trip settings & research details → Advanced · Connection & developer details and enable the session-only switch. Missing fares, unresolved connections, local transfers and pending manual captures retain recovery tools. Concise traveler warnings remain visible. Completed automatic research batches close only successfully captured tabs created by that batch; failed/review tabs and existing tabs remain open. Book now opens the selected itinerary’s flight and rail searches and local directions in new background tabs (linked round-trip fares use a single round-trip search). These are search shortcuts, not confirmed booking links or purchases. No changes to ranking, research budgets or fare calculations.
+
+# Waypoint v0.4.38 — Demo polish
 
 Expanded routes now show a compact timeline with dates, actual selected carrier, local clocks, airport codes and individual fares. One provider-search action per journey stays visible; manual import, editing, round-trip and connection controls remain in per-leg Fare & connection tools. Same-airport flight connection gaps use known local clocks and dates only, and the preferred destination stay is shown separately. No unsupported transfer times or prices are inferred. Technical optimization details remain collapsed, and open tool sections survive rerendering. No changes to research, selection, pricing or booking behavior. Live Chrome layout verification is still required.
 
@@ -885,3 +891,6 @@ booking-page imports still show their existing seller choices.
 
 No SerpApi calls or server restart are required. Saved flight, ticket and GTFS
 data remain intact. Apply the v0.4.8.1 patch over v0.4.8 only.
+
+### Demo polish (0.4.38)
+Select an itinerary to copy its captured travel plan. New trip clears the current view while retaining cached research and saved fares. Multiple required destination stays are not supported; the interpreter flags them and the review guard blocks detected requests. Keep the dashboard active for fastest research.

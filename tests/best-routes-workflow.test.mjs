@@ -47,6 +47,6 @@ test('traveler panel has one primary discovery action, a progress label and adva
   assert.doesNotMatch(html,/id="broadComparison"/);
   assert.match(js,/details class="route /);
   assert.match(js,/runMultimodalResearchQueue\(/);
-  assert.match(js,/return task.mode==='flight'\?openAndImportResearch\(task,tabOptions\):openAndImportTrain\(task,tabOptions\)/);
+  assert.match(js,/return tabSession.record\(await \(task.mode==='flight'\?openAndImportResearch\(task,tabOptions\):openAndImportTrain\(task,tabOptions\)/);
   assert.match(js,/if\(!await generateCandidateRoutes\(\)\)/);
 });

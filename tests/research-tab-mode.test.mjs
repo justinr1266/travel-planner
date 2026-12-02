@@ -30,11 +30,11 @@ test('both batch entry points and unified queue honor saved tab mode; direct man
   const html=readFileSync(new URL('../panel.html',import.meta.url),'utf8');
   assert.match(html,/id="researchTabMode"[\s\S]*?<option value="background" selected>/);
   assert.match(panel,/researchTabMode:'background'/);
-  assert.match(panel,/openAndImportResearch\(task,\{\.\.\.options,active:researchTabsActive\(trip.researchTabMode,'flight',\{otherProviderPending:false\}\)\}\)/);
-  assert.match(panel,/openAndImportTrain\(task,\{reuseTabId,reuseDocumentId,active:researchTabsActive\(trip.researchTabMode,'train',\{otherProviderPending:false\}\)\}\)/);
-  assert.match(panel,/const tabOptions=\{\.\.\.options,active:researchTabsActive\(trip.researchTabMode,task.mode,\{parallel,otherProviderPending:options.otherProviderPending\}\)\}/);
-  assert.match(panel,/openAndImportResearch\(task,\{reuseTabId=null,active=true\}/);
-  assert.match(panel,/attemptTrainSearch\(task,\{reuseTabId=null,reuseDocumentId=null,active=true\}/);
+  assert.match(panel,/openAndImportResearch\(task,\{\.\.\.options,tabSession,active:researchTabsActive\(trip.researchTabMode,'flight',\{otherProviderPending:false\}\)\}\)/);
+  assert.match(panel,/openAndImportTrain\(task,\{reuseTabId,reuseDocumentId,tabSession,active:researchTabsActive\(trip.researchTabMode,'train',\{otherProviderPending:false\}\)\}\)/);
+  assert.match(panel,/const tabOptions=\{\.\.\.options,tabSession,active:researchTabsActive\(trip.researchTabMode,task.mode,\{parallel,otherProviderPending:options.otherProviderPending\}\)\}/);
+  assert.match(panel,/openAndImportResearch\(task,\{reuseTabId=null,active=true,tabSession=null\}/);
+  assert.match(panel,/attemptTrainSearch\(task,\{reuseTabId=null,reuseDocumentId=null,active=true,tabSession=null\}/);
   assert.match(panel,/openedUrl,\{reuseTabId,reuseDocumentId,active\}/);
   assert.match(panel,/researchTabMode'\)\.disabled=importing/);
   assert.match(panel,/researchTabMode:trip.researchTabMode/);

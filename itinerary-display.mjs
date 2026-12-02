@@ -51,3 +51,35 @@ export function compactCityLabel(value){
   const island=name.match(/(?:^|,\s*)([^,]+) Island$/i);
   return island?island[1].trim():name;
 }
+
+// Normal travelers need recovery controls only for genuinely unresolved legs.
+// Developer tools remain available on demand, including for complete fares.
+export function showJourneyTools({developer=false,price,connection,leg,pendingCapture=false}={}){
+  return Boolean(developer||price?.tone==='missing'||price?.tone==='conflict'||
+    (connection&&connection.status!=='meets_buffer')||leg?.mode==='transfer'||
+    (pendingCapture&&leg?.mode==='flight'));
+}
+export function travelerItineraryWarnings(row){
+  const a=row.assessment||{};
+  const warnings=[];
+  if(a.missing||!a.complete)warnings.push('Some fares are missing. The total is incomplete.');
+  if(a.conflicts)warnings.push('A connection does not meet the planning requirements.');
+  if(a.assumedTransfers)warnings.push('Local transfer fares are assumed. Confirm the actual fare and timing.');
+  if(a.provisionalChecks)warnings.push('Airport transfer timing is preliminary. Confirm the actual connection.');
+  if(a.unresolvedChecks)warnings.push('Some connections need timing checks.');
+  if(a.stale)warnings.push('Some fares were captured more than 24 hours ago.');
+  if(a.unknownDurations)warnings.push('Some flight durations are unknown.');
+  if(a.trainCount)warnings.push('Confirm train fares with the operator.');
+  return warnings;
+}
+
+// Display only: keep canonical 24-hour clocks in all research and calculations.
+export function displayClock(value){
+  const match=/^([01]\d|2[0-3]):([0-5]\d)$/.exec(value||'');
+  if(!match)return value||'';
+  const hour=Number(match[1]);
+  return `${hour%12||12}:${match[2]} ${hour<12?'am':'pm'}`;
+}
+export function displayLocalDateTime(value){
+  return String(value||'').replace(/^(\d{4}-\d{2}-\d{2})[T ]([0-2]\d:[0-5]\d)$/,(original,date,clock)=>`${date} ${displayClock(clock)}`);
+}

@@ -101,3 +101,23 @@ test('each journey exposes one search action and keeps manual controls behind a 
   assert.match(tools,/data-import-flight/);assert.match(tools,/data-import-train/);assert.match(tools,/data-edit=/);
   assert.match(js,/openJourneyTools.has/);assert.match(js,/openDiagnostics.has/);
 });
+
+test('traveler warnings and recovery tools are available without exposing routine diagnostics',async()=>{
+ const {showJourneyTools,travelerItineraryWarnings}=await import('../itinerary-display.mjs');
+ assert.equal(showJourneyTools({price:{tone:'indicative'},leg:{mode:'flight'}}),false);
+ assert.equal(showJourneyTools({developer:true,price:{tone:'indicative'}}),true);
+ assert.equal(showJourneyTools({price:{tone:'missing'}}),true);
+ assert.equal(showJourneyTools({price:{tone:'indicative'},connection:{status:'unknown'}}),true);
+ assert.equal(showJourneyTools({price:{tone:'indicative'},leg:{mode:'transfer'}}),true);
+ assert.deepEqual(travelerItineraryWarnings({assessment:{complete:true}}),[]);
+ assert.match(travelerItineraryWarnings({assessment:{complete:true,assumedTransfers:1,stale:1}}).join(' '),/assumed.*24 hours/);
+ const source=readFileSync(new URL('../panel.mjs',import.meta.url),'utf8');
+ assert.match(source,/developerDetails\?`<details class="manual-import-tools route-diagnostics"/);
+});
+
+test('12-hour display preserves local midnight, noon, evening and unknown values',async()=>{
+  const {displayClock,displayLocalDateTime}=await import('../itinerary-display.mjs');
+  assert.deepEqual(['00:00','01:05','11:59','12:00','13:05','22:30','23:59',null,'unknown'].map(displayClock),['12:00 am','1:05 am','11:59 am','12:00 pm','1:05 pm','10:30 pm','11:59 pm','','unknown']);
+  assert.equal(displayLocalDateTime('2027-01-12T00:30'),'2027-01-12 12:30 am');
+  assert.equal(displayLocalDateTime('Not available'),'Not available');
+});

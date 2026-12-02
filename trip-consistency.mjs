@@ -1,12 +1,15 @@
 // Final guardrail between an AI interpretation and a user-visible itinerary.
 // No country-specific destinations: every explicit place is resolved through
 // the same airport directory as Stage A. This never invents a different place.
+import {unsupportedTripMessage} from './demo-polish.mjs';
 import { findExplicitPreferred, resolveLocation, LOCATION_RECORDS } from './location-resolver.mjs';
 
 export function protectReviewedTrip(form, {parsedPlan=null,parsedRequest='',records=LOCATION_RECORDS}={}) {
   const trip={...form};
   const notices=[];
   const request=String(form.request||'').trim();
+  const unsupported=unsupportedTripMessage(request,request===parsedRequest.trim()?parsedPlan:null);
+  if(unsupported)return {trip,notices,error:unsupported};
   if (!request || !parsedRequest || request!==parsedRequest.trim())
     return {trip,notices,error:null};
 

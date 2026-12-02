@@ -1,12 +1,13 @@
 import { AIRPORTS, airportName, normalizedOffer } from './core.mjs';
 import { LOCATION_RECORDS } from './location-resolver.mjs';
 import {rankItineraryComparisons,rankingExplanation,normalizeTimeWeight} from './itinerary-recommendations.mjs';
-import {itineraryPriceDisplay,legPriceDisplay,journeyTiming,sameAirportConnectionMinutes,compactCityLabel} from './itinerary-display.mjs';
+import {itineraryPriceDisplay,legPriceDisplay,journeyTiming,sameAirportConnectionMinutes,compactCityLabel,showJourneyTools,travelerItineraryWarnings,displayClock,displayLocalDateTime} from './itinerary-display.mjs';
 import {PRICE_STORAGE_KEYS, persistableSession} from './price-test-mode.mjs';
 import { generatePlannedRoutes } from './route-engine.mjs';
 import { validateTripPlan, normalizeTripWithDiagnostics } from './trip-parser.mjs';
 import { applyPlanToForm, interpretedTripNotes } from './plan-ui.mjs';
 import { updateAirportSelect } from './airport-select.mjs';
+import { itineraryText, interpretationErrorMessage } from './demo-polish.mjs';
 import { protectReviewedTrip } from './trip-consistency.mjs';
 import { googleFlightsRoundTripUrl, findRoundTripPairs } from './search-links.mjs';
 import {TRAVEL_MODES, TERMINAL_KINDS, modeLabel, draftFromRoute, insertedTransfer, buildManualRoute, manualRouteForTrip} from './multimodal.mjs';
@@ -28,6 +29,8 @@ import {excludeUnavailableFlightRoutes,hasNoFlightsResult} from './flight-availa
 import {trainResearchTasks,trainResearchKey,trainSearchUrl,parseTrainCapture,checkedTrainQuote,automaticTrainSearchEvidence,indicativeTrainQuote,automaticTrainResearchTasks} from './train-research.mjs';
 import {waitForFlightResults} from './flight-import-readiness.mjs';
 import {waitForStableTrainResults} from './train-import-readiness.mjs';
+import {createResearchTabSession} from './research-tab-session.mjs';
+import {openItineraryBookingLinks} from './booking-links.mjs';
 import {openTrainResearchTab,readTrainResearchTab} from './train-tab-research.mjs';
 import {openFlightResearchTab,researchTabsActive,normalizeResearchTabMode} from './research-tab-mode.mjs';
 import {createSerialWriter} from './serial-writer.mjs';
@@ -78,17 +81,20 @@ function arrangeDashboard(){
   $('showAllRouteDetailsLabel').lastChild.textContent=' Show more routes';
   $('routeDetails').insertAdjacentHTML('afterbegin','<button type="button" id="backToComparisons" class="ghost" hidden>← Back to all routes</button>');
   $('backToComparisons').addEventListener('click',()=>{selectedComparisonId=null;render();});
+  document.querySelector('.hero').insertAdjacentHTML('beforeend','<button type="button" id="newTrip" class="secondary">+ New trip</button>');
+  $('newTrip').addEventListener('click',()=>resetTravelerTrip(true));
 }
 function dashboardPhase(phase,message=''){
   if(!view.dashboard)return;
   document.body.dataset.researchPhase=phase;
   if(phase==='building'||phase==='idle')selectedComparisonId=null;
+  $('newTrip').disabled=phase==='building'||phase==='running';
   document.querySelector('#routeResults .eyebrow').textContent=phase==='complete'?'COMPARE YOUR ROUTES':'LIVE COMPARISON';
   document.querySelector('.hero > p:not(.eyebrow)').textContent=phase==='complete'?'Compare cost, destination time and connections.':'Comparing real flight and train schedules, prices and connections.';
   const title={idle:'Ready to research',building:'Discovering possible routes',running:'Researching flights and trains',complete:'Research finished',paused:'Research paused',error:'Research needs attention'}[phase];
   $('dashboardPhaseTitle').textContent=title;
   $('dashboardPhaseMessage').textContent=message;
-  document.querySelector('.hero h1').textContent=phase==='complete'?'Your best routes':phase==='paused'||phase==='error'?'Your routes so far':'Finding your best routes';
+  document.querySelector('.hero h1').textContent=phase==='complete'?'Your best routes':phase==='paused'||phase==='error'?'Your routes so far':phase==='idle'?'Where to next?':'Finding your best routes';
   if(phase==='error'){
     for(const mode of ['flight','train']){const bar=$(mode+'ProgressBar');if(!bar.hasAttribute('value')){bar.value=0;$(mode+'ProgressText').textContent='Not completed';}}
   }
@@ -426,7 +432,8 @@ $('interpret').addEventListener('click', async()=>{
     lastAiInterpretation={request:description,referenceDate,plan:data.plan,debug:data.debug||null,warnings:[...parseWarnings]};
     await persist();
   } catch(error) {
-    planFeedback(`AI unavailable: ${error.message}. Check that the Waypoint service is running and try again.`);
+    planFeedback(interpretationErrorMessage(error));
+    $('tripConstraints').open=true;
   } finally {
     $('interpret').disabled = false;
     $('interpret').textContent = 'Interpret my trip →';
@@ -462,7 +469,7 @@ function connectionCardHtml(window,leg) {
   const enteredZone=saved.departureTimezone||'';
   // This is a suggested default only; users can override it for the actual airport.
   const zone=enteredZone||(window.timezone?.includes('/')?window.timezone:'');
-  const shownDeparture=info.flightTime?`${info.flightTime} (${info.departureTimezone})`:'Not entered';
+  const shownDeparture=info.flightTime?`${displayLocalDateTime(info.flightTime)} (${info.departureTimezone})`:'Not entered';
   const savedGround=groundTimes[window.groundKey]||{};
   const day=savedGround.arrivalDate||window.groundArrivalLocal?.slice(0,10)||leg.date;
   const arrivalClock=savedGround.arrivalClock||window.groundArrivalLocal?.slice(11)||'';
@@ -470,9 +477,9 @@ function connectionCardHtml(window,leg) {
   return `<section class="connection-check connection-${escapeHtml(info.tone)}" aria-label="Connection buffer check">
     <div class="connection-heading"><strong>Ground → flight connection</strong><span class="connection-state">${escapeHtml(info.title)}</span></div>
     <div class="connection-facts">
-      <div><span>Ground arrival</span><strong>${escapeHtml(info.arrival)}</strong></div>
+      <div><span>Ground arrival</span><strong>${escapeHtml(displayLocalDateTime(info.arrival))}</strong></div>
       <div><span>Planning buffer</span><strong>${escapeHtml(info.buffer)}</strong></div>
-      <div><span>Earliest onward flight</span><strong>${escapeHtml(info.target)}</strong></div>
+      <div><span>Earliest onward flight</span><strong>${escapeHtml(displayLocalDateTime(info.target))}</strong></div>
     </div>
     <p class="connection-info">${escapeHtml(info.detail)} ${escapeHtml(info.timezone||'Time zone not verified')}</p>
     <details class="ground-arrival-edit" ${window.status==='ground_time_needed'?'open':''}><summary>${window.groundTimeSource==='gtfs'?'Override published ground arrival':'Enter ground arrival time'} (optional)</summary>
@@ -515,12 +522,15 @@ function render() {
   if(view.dashboard){
     $('backToComparisons').hidden=!selectedComparisonId;
     document.body.classList.toggle('itinerary-selected',Boolean(selectedComparisonId));
+    document.body.classList.toggle('new-trip-empty',sessionCleared&&allRoutes.length===0);
+    if($('newTrip'))$('newTrip').disabled=workflowRunning||broadBatchRunning||broadImportBusy||trainBatchBusy||trainImportBusy;
     document.querySelector('#routeResults h2').textContent=selectedComparisonId?'Your selected itinerary':$('showAllRouteDetails').checked?'All routes':document.body.dataset.researchPhase==='complete'?`Your top ${Math.min(comparisonLimit(),allRoutes.length)} routes`:'Top routes';
   }
   $('bufferSummary').textContent=connectionOverview(details.map(x=>x.route),offers,{bufferMinutes:Number(trip.connectionBuffer)||180,flightTimes,groundTimes});
   $('routeCount').textContent = `${details.length} of ${allRoutes.length}`;
   renderBroadResearch(comparisons);
   renderTrainResearch();
+  const developerDetails=$('showDeveloperRouteDetails').checked;
   const openRoutes=new Set([...$('routes').querySelectorAll('details.route[open]')].map(el=>el.dataset.routeId));
   const openJourneyTools=new Set([...$('routes').querySelectorAll('details.journey-tools[open]')].map(el=>JSON.stringify([el.closest('details.route')?.dataset.routeId,el.dataset.journeyTools])));
   const openDiagnostics=new Set([...$('routes').querySelectorAll('details.route-diagnostics[open]')].map(el=>el.closest('details.route')?.dataset.routeId));
@@ -535,7 +545,7 @@ function render() {
     const coverage=`${summary.priced}/${summary.totalLegs} legs priced · ${summary.indicative} indicative · ${summary.checked} checked${comparison.assessment.assumedTransfers?` · ${comparison.assessment.assumedTransfers} assumed local transfer(s)` : ''}${summary.missing?` · ${summary.missing} unpriced/blocked`:''}${ticketSuffix}`;
     const stay = route.primaryStay;
     const selectedStay=comparison.destinationStay;
-    const stayText = stay ? `<p class="stay-note">${escapeHtml(placeName(stay.destination))} · ${selectedStay?`${selectedStay.nights} calendar night(s) · approx. ${Math.floor(selectedStay.minutes/60)}h ${selectedStay.minutes%60}m (${escapeHtml(selectedStay.arrivalDate)} ${escapeHtml(selectedStay.arrivalClock)}–${escapeHtml(selectedStay.departureDate)} ${escapeHtml(selectedStay.departureClock)}, selected local times; transfers excluded)`:`up to ${stay.possibleNights} planned calendar nights (${escapeHtml(stay.arrivalDate)}–${escapeHtml(stay.departureDate)}); selected stay times unavailable`}</p>` : '';
+    const stayText = stay ? `<p class="stay-note">${escapeHtml(placeName(stay.destination))} · ${selectedStay?`${selectedStay.nights} calendar night(s) · approx. ${Math.floor(selectedStay.minutes/60)}h ${selectedStay.minutes%60}m (${escapeHtml(selectedStay.arrivalDate)} ${escapeHtml(displayClock(selectedStay.arrivalClock))}–${escapeHtml(selectedStay.departureDate)} ${escapeHtml(displayClock(selectedStay.departureClock))}, selected local times; transfers excluded)`:`up to ${stay.possibleNights} planned calendar nights (${escapeHtml(stay.arrivalDate)}–${escapeHtml(stay.departureDate)}); selected stay times unavailable`}</p>` : '';
     const windows=connectionWindows(route,offers,{bufferMinutes:Number(trip.connectionBuffer)||180,flightTimes,groundTimes});
     const windowsByFlight=new Map(windows.map(window=>[window.flightLegIndex,window]));
     const routeTickets=matchingTicketsForRoute(route,roundTripTickets);
@@ -577,9 +587,9 @@ function render() {
         const name=isAirport?compactCityLabel(comparisonCity(code)):leg[`${side}Label`]||route.places?.[code]||placeName(code);
         return `${escapeHtml(name)}${isAirport?` <span class="journey-code">${escapeHtml(code)}</span>`:''}`;
       };
-      const scheduled=timing.departure&&timing.arrival?`<div class="journey-clock">${escapeHtml(timing.departure)} <span>→</span> ${escapeHtml(timing.arrival)}${timing.arrivalOffset?` <small>+${timing.arrivalOffset}d</small>`:timing.arrivalOffset===null?'<small>Arrival date unconfirmed</small>':''}</div>`:
+      const scheduled=timing.departure&&timing.arrival?`<div class="journey-clock">${escapeHtml(displayClock(timing.departure))} <span>→</span> ${escapeHtml(displayClock(timing.arrival))}${timing.arrivalOffset?` <small>+${timing.arrivalOffset}d</small>`:timing.arrivalOffset===null?'<small>Arrival date unconfirmed</small>':''}</div>`:
         leg.evidence==='gtfs_scheduled'?`<div class="journey-clock">${escapeHtml(leg.departureLocal)} → ${escapeHtml(leg.arrivalLocal)}</div>`:
-        leg.mode==='transfer'?'<div class="journey-clock journey-unknown">Transfer time to confirm</div>':`<div class="journey-clock journey-unknown">${offer?.departureClock?`Departs ${escapeHtml(offer.departureClock)} · arrival unconfirmed`:'Schedule to confirm'}</div>`;
+        leg.mode==='transfer'?'<div class="journey-clock journey-unknown">Transfer time to confirm</div>':`<div class="journey-clock journey-unknown">${offer?.departureClock?`Departs ${escapeHtml(displayClock(offer.departureClock))} · arrival unconfirmed`:'Schedule to confirm'}</div>`;
       const carrierNote=[timing.carrier,timing.stops===0?'Nonstop':timing.stops>0?`${timing.stops} stop${timing.stops===1?'':'s'}`:''].filter(Boolean).join(' · ');
       const stayBreak=selectedStay&&stay&&leg.from===stay.destination&&legIndex===route.legs.findLastIndex(l=>l.from===stay.destination)?`<div class="journey-stay"><span aria-hidden="true">☀</span><div><strong>${escapeHtml(readableStay(selectedStay.minutes))} in ${escapeHtml(compactCityLabel(comparisonCity(stay.destination)))}</strong><small>${dateDisplay(selectedStay.arrivalDate)} – ${dateDisplay(selectedStay.departureDate)} · ${selectedStay.nights} calendar night${selectedStay.nights===1?'':'s'}</small></div></div>`:'';
       const gap=sameAirportConnectionMinutes(comparison.selected[legIndex-1],chosen,stay?.destination);
@@ -588,27 +598,28 @@ function render() {
       const sourceUrl=shared?.sourceUrl || offer?.source || research?.sourceUrl || '';
       const source=sourceUrl ? `<a class="link" target="_blank" rel="noopener noreferrer" href="${escapeHtml(sourceUrl)}">Reviewed source ↗</a>` : '';
       const researchNote=leg.mode==='flight'&&research?.reviewedByUser
-        ? `<div class="import-source-note">User-reviewed${research.carrier?` · ${escapeHtml(research.carrier)}`:''}${research.flightNumber?` ${escapeHtml(research.flightNumber)}`:''}${research.stops!==null?` · ${research.stops} stop(s)`:''}${research.departureClock?` · departs ${escapeHtml(research.departureClock)}`:''}${research.arrivalClock?` · arrives ${escapeHtml(research.arrivalClock)}${research.arrivalDayOffset?` (+${research.arrivalDayOffset}d)`:''}`:''}</div>`:'';
+        ? `<div class="import-source-note">User-reviewed${research.carrier?` · ${escapeHtml(research.carrier)}`:''}${research.flightNumber?` ${escapeHtml(research.flightNumber)}`:''}${research.stops!==null?` · ${research.stops} stop(s)`:''}${research.departureClock?` · departs ${escapeHtml(displayClock(research.departureClock))}`:''}${research.arrivalClock?` · arrives ${escapeHtml(displayClock(research.arrivalClock))}${research.arrivalDayOffset?` (+${research.arrivalDayOffset}d)`:''}`:''}</div>`:'';
       const returnIndex = roundTripPairs.get(legIndex);
       const roundTripButton = returnIndex === undefined ? '' :
         `<button class="secondary" data-roundtrip-route="${escapeHtml(route.id)}" data-roundtrip-index="${legIndex}" title="Search ${escapeHtml(leg.from)} to ${escapeHtml(leg.to)} on ${escapeHtml(leg.date)} and return ${escapeHtml(route.legs[returnIndex].date)}">Round trip ↗</button>`;
       const ticketButton=returnIndex===undefined?'':`<button class="secondary" data-price-roundtrip-route="${escapeHtml(route.id)}" data-price-roundtrip-index="${legIndex}">${shared?'Edit linked ticket €':'Price as round trip €'}</button>`;
       const returnNote = returnIndex === undefined ? '' : `<div class="leg-meta">Return: ${dateDisplay(route.legs[returnIndex].date)} · ${escapeHtml(airportName(leg.to))} → ${escapeHtml(airportName(leg.from))}</div>`;
-      const trainQuoteNote=trainHint?`<div class="leg-meta">${trainHint.fromStation&&trainHint.fromStation!==(route.places?.[leg.from]||placeName(leg.from))?`${escapeHtml(trainHint.fromStation)} `:''}${escapeHtml(trainHint.departureClock)} → ${trainHint.toStation&&trainHint.toStation!==(route.places?.[leg.to]||placeName(leg.to))?`${escapeHtml(trainHint.toStation)} `:''}${escapeHtml(trainHint.arrivalClock)}${trainHint.operator?` · ${escapeHtml(trainHint.operator)}`:''}${trainHint.transferRequired?' · airport transfer not included':''}</div>`:'';
+      const trainQuoteNote=trainHint?`<div class="leg-meta">${trainHint.fromStation&&trainHint.fromStation!==(route.places?.[leg.from]||placeName(leg.from))?`${escapeHtml(trainHint.fromStation)} `:''}${escapeHtml(displayClock(trainHint.departureClock))} → ${trainHint.toStation&&trainHint.toStation!==(route.places?.[leg.to]||placeName(leg.to))?`${escapeHtml(trainHint.toStation)} `:''}${escapeHtml(displayClock(trainHint.arrivalClock))}${trainHint.operator?` · ${escapeHtml(trainHint.operator)}`:''}${trainHint.transferRequired?' · airport transfer not included':''}</div>`:'';
       const flightTimeNote=leg.mode==='flight' && !windowsByFlight.has(legIndex) && offer?.departureClock
-        ? `<div class="leg-meta">Saved departure: ${escapeHtml(offer.departureClock)} (${escapeHtml(offer.departureTimezone||'time zone unspecified')})</div>`:'';
+        ? `<div class="leg-meta">Saved departure: ${escapeHtml(displayClock(offer.departureClock))} (${escapeHtml(offer.departureTimezone||'time zone unspecified')})</div>`:'';
       const check=windowsByFlight.get(legIndex);
+      const toolsVisible=showJourneyTools({developer:developerDetails,price,connection:check,leg,pendingCapture:Boolean(pendingFlightCapture?.text)});
       return `${stayBreak}${gapNote}<div class="leg journey-leg${lastSavedFareKey===leg.key||lastSavedTicketKeys.includes(leg.key)?' leg-updated':''}" data-leg-key="${escapeHtml(leg.key)}">
         <div class="journey-icon" aria-hidden="true">${MODE_SYMBOLS[leg.mode]||'→'}</div>
         <div class="journey-main"><div class="journey-meta">${dateDisplay(leg.date)} · ${escapeHtml(modeLabel(leg.mode))}${carrierNote?` · ${escapeHtml(carrierNote)}`:''}</div><div class="journey-title">${endpoint('from')} <span class="journey-arrow">→</span> ${endpoint('to')}</div>${scheduled}${leg.mode==='train'&&trainHint?.transferRequired?'<div class="journey-meta">Airport transfer not included</div>':''}
           ${leg.mode==='transfer'?'<div class="journey-meta">Local connection · check timing and fare</div>':''}</div>
         <div class="journey-actions">${cost}<button class="secondary journey-search" data-search="${escapeHtml(leg.key)}">${leg.mode==='flight'?'Find flight':leg.mode==='transfer'?'Directions':`Find ${escapeHtml(leg.mode)}`} ↗</button></div>
-        <details class="journey-tools" data-journey-tools="${escapeHtml(leg.key)}" ${openJourneyTools.has(JSON.stringify([String(route.id),leg.key]))?'open':''}><summary>Fare &amp; connection tools</summary><div class="journey-tools-content">
+        ${toolsVisible?`<details class="journey-tools" data-journey-tools="${escapeHtml(leg.key)}" ${openJourneyTools.has(JSON.stringify([String(route.id),leg.key]))?'open':''}><summary>${developerDetails?'Fare &amp; connection tools':price.tone==='missing'?'Complete fare':check&&check.status!=='meets_buffer'?'Check connection':leg.mode==='transfer'?'Check transfer':'Review journey'}</summary><div class="journey-tools-content">
           ${check?connectionCardHtml(check,leg):''}${leg.evidence==='omio_alternative'?'<p class="helper">Omio nearby-station option (indicative).</p>':leg.evidence==='rail_search_pending'?'<p class="helper">Station discovery / schedule unverified.</p>':leg.evidence==='gtfs_scheduled'?`<p class="helper">GTFS scheduled ground leg · ${escapeHtml(leg.scheduleTimezone||'feed-local')}</p>`:leg.evidence==='gtfs_trip_pattern'?'<p class="helper">GTFS trip pattern (date unverified).</p>':''}${Number.isFinite(leg.omioDistanceKm)?`<p class="helper">Omio reports +${escapeHtml(leg.omioDistanceKm)} km from requested airport · transfer date/time and fare not verified.</p>`:''}${returnNote}${flightTimeNote}${trainQuoteNote}${shared?`<p class="helper">${escapeHtml(shared.seller)} · covers ${escapeHtml(shared.outbound.date)} and ${escapeHtml(shared.returning.date)}</p>`:''}${researchNote}${source}
           <div class="journey-tool-buttons">${roundTripButton}${ticketButton}
           ${leg.mode==='flight'?`<button class="ghost" data-import-flight="${escapeHtml(leg.key)}">Import flight</button>`:''}
           ${leg.mode==='train'?`<button class="ghost" data-import-train="${escapeHtml(leg.key)}">Import train</button>`:''}
-          <button class="ghost" data-edit="${escapeHtml(leg.key)}">${shared?'Edit linked ticket':offer?'Edit fare':'Enter fare'}</button></div>${transferWidget}</div></details></div>`;
+          <button class="ghost" data-edit="${escapeHtml(leg.key)}">${shared?'Edit linked ticket':offer?'Edit fare':'Enter fare'}</button></div>${transferWidget}</div></details>`:''}</div>`;
     }).join('');
     const dests = [route.legs[0].from,...route.legs.map(l=>l.to)].map(code=>route.places?.[code]||placeName(code)).join(' → ');
     const assessment=comparison.assessment;
@@ -617,21 +628,24 @@ function render() {
     const chips=route.legs.map(l=>`<span class="route-segment"><span class="segment-mode">${escapeHtml(modeLabel(l.mode))}</span><span aria-hidden="true">→</span><span>${escapeHtml(l.toKind==='airport'||l.mode==='flight'?l.to:l.toLabel||route.places?.[l.to]||l.to)}</span></span>`).join('');
     const flag=summary.conflict?'Connection conflict':comparison.deadline?.status==='conflict'?'Arrival deadline conflict':comparison.uncheckedConnections?'Connections need checking':summary.missing?'Incomplete estimate':comparison.deadline?.status==='unknown'?'Arrival date needs checking':'No known planning-buffer conflict';
     const flags=assessment.flags.filter(Boolean);
+    const travelerWarnings=travelerItineraryWarnings(comparison);
     const compact=view.dashboard;
     const actualRank=comparisons.indexOf(comparison)+1;
     const displayTitle=compact?comparisonTitle(route,comparisonCity):route.name;
     const displayStay=compact&&selectedStay&&stay?`${readableStay(selectedStay.minutes)} at ${compactCityLabel(comparisonCity(stay.destination))} · ${selectedStay.nights} calendar night${selectedStay.nights===1?'':'s'}`:stayShort;
     const warning=compact&&flag==='No known planning-buffer conflict'?'':flag;
     const warningText=[warning,assessment.assumedTransfers?(compact?'Estimated airport transfer':'assumed transfers'):'',assessment.stale?'Stale quotes':''].filter(Boolean).join(' · ');
+    const selectedActions=compact&&selectedComparisonId===String(route.id)?`<div class="selected-itinerary-actions"><div class="selected-action-buttons"><button class="secondary" type="button" data-copy-itinerary="${escapeHtml(route.id)}">Copy travel plan</button><button class="primary" type="button" data-book-itinerary="${escapeHtml(route.id)}">Book now ↗</button></div><p class="helper">Opens provider searches and transfer directions. Confirm the selected times, fares and ticket conditions before booking.</p><p class="helper" role="status" data-book-feedback></p><p class="helper" role="status" data-copy-feedback></p><textarea class="copy-fallback" aria-label="Travel plan to copy manually" readonly hidden></textarea></div>`:'';
     const selectionButton=compact&&['complete','idle'].includes(document.body.dataset.researchPhase)&&!workflowRunning&&!selectedComparisonId&&summary.complete&&!summary.conflict&&comparison.deadline?.status!=='conflict'?`<button class="primary choose-itinerary" type="button" data-choose-route="${escapeHtml(route.id)}">Choose this itinerary</button>`:'';
     return `<details class="route ${summary.complete&&!summary.indicative&&!summary.conflict?'route-complete':''}" data-route-id="${escapeHtml(route.id)}" ${openRoutes.has(String(route.id))||selectedComparisonId===String(route.id)?'open':''}>
       <summary class="route-summary"><div class="route-head"><div class="route-title-block"><span class="route-kicker">${selectedComparisonId?'Selected itinerary':actualRank===1?'01 · Top ranked':String(actualRank).padStart(2,'0')} · ${escapeHtml(modeText)}</span><h3>${escapeHtml(displayTitle)}</h3></div><div class="route-cost">${totalLabel}<small>${totalSub}</small></div></div>
       ${compact?compactRoutePath(route):`<div class="route-path"><span>${escapeHtml(route.legs[0].fromKind==='airport'||route.legs[0].mode==='flight'?route.legs[0].from:route.legs[0].fromLabel||route.places?.[route.legs[0].from]||route.legs[0].from)}</span>${chips}</div>`}
       <div class="route-stay-short">${escapeHtml(displayStay)}</div><div class="route-summary-footer"><span>${escapeHtml(warningText)}</span><span class="expand-label">View itinerary</span></div></summary>
       <div class="route-body">${comparison.deadline?.status==='conflict'?`<p class="stay-note">Final arrival ${escapeHtml(comparison.deadline.arrivalDate)} violates ${escapeHtml(comparison.deadline.rule==='fixed'?'required arrival date':'arrival deadline')} ${escapeHtml(comparison.deadline.date)}.</p>`:comparison.deadline?.status==='unknown'?`<p class="stay-note">Final arrival date needs checking against ${escapeHtml(comparison.deadline.date)}.</p>`:''}<div class="journey-timeline">${legs}</div>
-      <details class="manual-import-tools route-diagnostics" ${openDiagnostics.has(String(route.id))?'open':''}><summary>Optimization &amp; fare details</summary><div class="manual-import-content"><p class="helper">${escapeHtml(routeDescription)}</p><div class="route-dest">${escapeHtml(dests)}</div><p class="route-coverage">${escapeHtml(coverage)}${comparison.selected.some(s=>s.cacheAge==='stale')?' · Some quotes are over 24 hours old':''}</p>${stayText}<p class="helper">${escapeHtml(rankingExplanation(trip.goal,assessment))}</p>${flags.length?`<ul class="helper">${flags.map(item=>`<li>${escapeHtml(item)}</li>`).join('')}</ul>`:''}${comparison.observedDurationMinutes?`<p class="helper">Captured flight journey duration: ${Math.floor(comparison.observedDurationMinutes/60)}h ${comparison.observedDurationMinutes%60}m${comparison.unknownDurations?` · ${comparison.unknownDurations} unknown duration(s)`:''} (includes provider layovers; excludes waits between separately researched legs and local transfers)</p>`:''}${comparison.optimization?`<p class="helper">Joint schedule search: ${comparison.optimization.retainedOptions} distinct journey choices (${comparison.optimization.capturedOptions} input choices) · ${comparison.optimization.transitions} connection checks · ${comparison.optimization.finalistCount??1} retained schedule finalist(s). Airport transfer buffers are preliminary.</p>`:''}
+      <div class="itinerary-notes">${travelerWarnings.length?`<ul>${travelerWarnings.map(note=>`<li>${escapeHtml(note)}</li>`).join('')}</ul>`:''}<p>Prices are estimates. Confirm fares, baggage fees and connection arrangements before booking.</p></div>
+      ${developerDetails?`<details class="manual-import-tools route-diagnostics" ${openDiagnostics.has(String(route.id))?'open':''}><summary>Optimization &amp; fare details</summary><div class="manual-import-content"><p class="helper">${escapeHtml(routeDescription)}</p><div class="route-dest">${escapeHtml(dests)}</div><p class="route-coverage">${escapeHtml(coverage)}${comparison.selected.some(s=>s.cacheAge==='stale')?' · Some quotes are over 24 hours old':''}</p>${stayText}<p class="helper">${escapeHtml(rankingExplanation(trip.goal,assessment))}</p>${flags.length?`<ul class="helper">${flags.map(item=>`<li>${escapeHtml(item)}</li>`).join('')}</ul>`:''}${comparison.observedDurationMinutes?`<p class="helper">Captured flight journey duration: ${Math.floor(comparison.observedDurationMinutes/60)}h ${comparison.observedDurationMinutes%60}m${comparison.unknownDurations?` · ${comparison.unknownDurations} unknown duration(s)`:''} (includes provider layovers; excludes waits between separately researched legs and local transfers)</p>`:''}${comparison.optimization?`<p class="helper">Joint schedule search: ${comparison.optimization.retainedOptions} distinct journey choices (${comparison.optimization.capturedOptions} input choices) · ${comparison.optimization.transitions} connection checks · ${comparison.optimization.finalistCount??1} retained schedule finalist(s). Airport transfer buffers are preliminary.</p>`:''}
       ${route.legs.some(l=>l.researchEndpoints)?'<p class="helper">Rail search endpoints are unresolved; create a custom route with actual stations after researching.</p>':`<button class="secondary route-copy" data-copy-route="${escapeHtml(route.id)}">${route.manual?'Edit multimodal route':'Make multimodal copy'}</button>`}
-      ${route.networkEvidence?.sourceUrl?`<a class="link" target="_blank" rel="noopener noreferrer" href="${escapeHtml(route.networkEvidence.sourceUrl)}">GTFS source ↗</a>`:''}${route.networkEvidence?.attribution?`<p class="helper">${escapeHtml(route.networkEvidence.attribution)}</p>`:''}${route.manual?`<button class="danger route-copy" data-remove-manual="${escapeHtml(route.id)}">Remove</button>`:''}</div></details>${selectionButton}</div></details>`;
+      ${route.networkEvidence?.sourceUrl?`<a class="link" target="_blank" rel="noopener noreferrer" href="${escapeHtml(route.networkEvidence.sourceUrl)}">GTFS source ↗</a>`:''}${route.networkEvidence?.attribution?`<p class="helper">${escapeHtml(route.networkEvidence.attribution)}</p>`:''}${route.manual?`<button class="danger route-copy" data-remove-manual="${escapeHtml(route.id)}">Remove</button>`:''}</div></details>`:''}${selectionButton}${selectedActions}</div></details>`;
   }).join('')||'<p class="empty-routes">Your recommendations will appear here after route discovery.</p>';
 }
 // Independent rail research workflow. Prices from result cards remain indicative
@@ -782,7 +796,7 @@ function displayTrainCapture(task,capture){
     const parsed=parseTrainCapture(capture,task);
     $('trainImportSource').value=parsed.sourceUrl;
     const select=$('trainImportChoice');select.replaceChildren();
-    parsed.options.forEach((o,i)=>select.add(new Option(`${money(o.fareEur)} · ${o.departureClock||'time unknown'} → ${o.arrivalClock||'time unknown'}${o.operator?' · '+o.operator:''}${o.changes?' · '+o.changes:''}${o.toStation?' · '+o.toStation:''}${o.transferRequired?' · airport transfer required'+(o.fromDistanceKm!==null?' (origin +'+o.fromDistanceKm+' km)':'')+(o.toDistanceKm!==null?' (arrival +'+o.toDistanceKm+' km)':''):''}`,String(i))));
+    parsed.options.forEach((o,i)=>select.add(new Option(`${money(o.fareEur)} · ${displayClock(o.departureClock)||'time unknown'} → ${displayClock(o.arrivalClock)||'time unknown'}${o.operator?' · '+o.operator:''}${o.changes?' · '+o.changes:''}${o.toStation?' · '+o.toStation:''}${o.transferRequired?' · airport transfer required'+(o.fromDistanceKm!==null?' (origin +'+o.fromDistanceKm+' km)':'')+(o.toDistanceKm!==null?' (arrival +'+o.toDistanceKm+' km)':''):''}`,String(i))));
     if(parsed.options.length){select.value='0';$('trainImportFare').value=parsed.options[0].fareEur;}
     else{$('trainImportFare').value='';select.add(new Option('No EUR-priced journey cards found',''));}
     $('trainImportConfirmed').checked=false;
@@ -807,14 +821,14 @@ async function captureTrainTab(){
     displayTrainCapture(task,reply);
   }catch(error){$('trainImportStatus').textContent='Train results are not ready. Finish loading the Omio results page, then click Capture visible train results. You can also paste a single journey card.';}
 }
-async function attemptTrainSearch(task,{reuseTabId=null,reuseDocumentId=null,active=true}={}){
+async function attemptTrainSearch(task,{reuseTabId=null,reuseDocumentId=null,active=true,tabSession=null}={}){
   trainTaskKey=task.key;trainReviewTask=task;trainCapture=null;trainResearchTabId=null;
   $('reviewTrainImport').hidden=true;
   openTrainImport(task.key,{reveal:false});
   try{
     const openedUrl=trainSearchUrl(task);
     const navigationStarted=performance.now();
-    const {tab,previousDocumentId}=await openTrainResearchTab(chrome.tabs,openedUrl,{reuseTabId,reuseDocumentId,active});
+    const {tab,previousDocumentId}=await openTrainResearchTab(tabSession?.tabs||chrome.tabs,openedUrl,{reuseTabId,reuseDocumentId,active});
     if(!Number.isInteger(tab?.id))throw new Error('Chrome did not open the train search tab.');
     trainResearchTabId=tab.id;
     $('trainImportStatus').textContent='Waiting for Omio to load and for its journey list to stop changing (up to 90 seconds).';
@@ -913,13 +927,14 @@ async function importAllTrains({fromWorkflow=false}={}){
   trainBatchBusy=true;trainBatchStop=false;renderBroadResearch();renderTrainResearch();
   let success=0,needsReview=0,pausedTask=null;
   let reuseTabId=null,reuseDocumentId=null;
+  const tabSession=createResearchTabSession(chrome.tabs);
   const legacyPending=trainTasks().filter(t=>!trainCache[t.key]&&!automaticTrainResearchTasks([t]).length).length;
   const batch=pendingResearchBatch(automaticTrainResearchTasks(trainTasks()),t=>Boolean(trainCache[t.key]),trip.researchBudget);
   try{
     for(const task of batch.tasks){
       if(trainBatchStop)break;
       status(`Researching train ${task.from} → ${task.to} on ${task.date}...`);
-      const result=await openAndImportTrain(task,{reuseTabId,reuseDocumentId,active:researchTabsActive(trip.researchTabMode,'train',{otherProviderPending:false})});
+      const result=tabSession.record(await openAndImportTrain(task,{reuseTabId,reuseDocumentId,tabSession,active:researchTabsActive(trip.researchTabMode,'train',{otherProviderPending:false})}));
       if(result?.ok){success++;reuseTabId=result.tabId;reuseDocumentId=result.documentId;continue;}
       needsReview++;
       pausedTask=task;
@@ -933,7 +948,7 @@ async function importAllTrains({fromWorkflow=false}={}){
     status(summary);
     if(fromWorkflow)$('workflowStatus').textContent=summary;
     return {success,needsReview,paused:Boolean(pausedTask),summary};
-  }finally{trainBatchBusy=false;trainBatchStop=false;renderBroadResearch();renderTrainResearch();}
+  }finally{await tabSession.close();trainBatchBusy=false;trainBatchStop=false;renderBroadResearch();renderTrainResearch();}
 }
 
 function broadTasks(){return researchTasks(visibleBaseRoutes());}
@@ -980,7 +995,7 @@ function renderBroadResearch(ranked=rankedComparisons()){
       ${record?`<button type="button" class="ghost" data-broad-remove="${escapeHtml(task.key)}">Clear</button>`:''}
       <button type="button" class="ghost" data-broad-no-flights="${escapeHtml(task.key)}" ${importing?'disabled':''}>No flights found</button></div></div>
       ${record?`<details class="broad-options"><summary>View ${record.options.length} captured flight options</summary>
-        ${record.options.map(item=>`<div class="broad-option"><div><strong>${escapeHtml(item.departureClock)} → ${escapeHtml(item.arrivalClock)}${item.arrivalDayOffset==null?' (arrival day unknown)':item.arrivalDayOffset?` (+${item.arrivalDayOffset}d)`:''}</strong> · ${escapeHtml(item.carrier)}${item.duration?' · '+escapeHtml(item.duration):''}${item.stops?` · ${item.stops} stop(s)`:' · Nonstop'}</div><strong>${money(item.estimatedEur)}</strong></div>`).join('')}
+        ${record.options.map(item=>`<div class="broad-option"><div><strong>${escapeHtml(displayClock(item.departureClock))} → ${escapeHtml(displayClock(item.arrivalClock))}${item.arrivalDayOffset==null?' (arrival day unknown)':item.arrivalDayOffset?` (+${item.arrivalDayOffset}d)`:''}</strong> · ${escapeHtml(item.carrier)}${item.duration?' · '+escapeHtml(item.duration):''}${item.stops?` · ${item.stops} stop(s)`:' · Nonstop'}</div><strong>${money(item.estimatedEur)}</strong></div>`).join('')}
         <p class="helper">Indicative one-way prices · ${escapeHtml(record.capturedAt||'Capture time unknown')} · Check baggage and seller for finalists.</p></details>`:''}`;
   }).join(''):'<p class="helper">No available candidate flight searches.</p>';
   if(excludedTasks.length){
@@ -1022,7 +1037,7 @@ let workflowRunning = false;
 let workflowStopRequested = false;
 let broadBatchRunning = false;
 let broadBatchCancelRequested = false;
-async function openAndImportResearch(task,{reuseTabId=null,active=true}={}) {
+async function openAndImportResearch(task,{reuseTabId=null,active=true,tabSession=null}={}) {
   if (broadImportBusy) return {ok:false,error:'Another flight import is already in progress.'};
   broadImportBusy = true;
   activeResearchKey = task.key;
@@ -1031,7 +1046,7 @@ async function openAndImportResearch(task,{reuseTabId=null,active=true}={}) {
   let tab;
   const navigationStarted=performance.now();
   try {
-    tab=await openFlightResearchTab(chrome.tabs,expectedUrl,{reuseTabId,active});
+    tab=await openFlightResearchTab(tabSession?.tabs||chrome.tabs,expectedUrl,{reuseTabId,active});
     if (!Number.isInteger(tab?.id)) throw new Error('Chrome did not return a tab ID.');
     status(`Searching ${task.leg.from} to ${task.leg.to} on ${task.leg.date}. Waiting for Google Flights cards...`);
     const readStarted=performance.now();
@@ -1132,13 +1147,14 @@ async function importAllMissingFlights({fromWorkflow=false}={}) {
   broadBatchCancelRequested=false;
   renderBroadResearch();
   let report;
+  const tabSession=createResearchTabSession(chrome.tabs);
   try {
     report=await runFlightImportQueue(broadTasks(),{
       maxSearches:searchBudget(trip.researchBudget),
       isCached:task=>Boolean(broadCache[task.key]),
       shouldStop:()=>broadBatchCancelRequested,
       shouldSkip:task=>!broadTasks().some(active=>active.key===task.key),
-      importTask:(task,options)=>openAndImportResearch(task,{...options,active:researchTabsActive(trip.researchTabMode,'flight',{otherProviderPending:false})}),
+      importTask:async(task,options)=>tabSession.record(await openAndImportResearch(task,{...options,tabSession,active:researchTabsActive(trip.researchTabMode,'flight',{otherProviderPending:false})})),
       onProgress:progress=>{
         const failures=progress.failures.length;
         if(progress.current){
@@ -1164,6 +1180,7 @@ async function importAllMissingFlights({fromWorkflow=false}={}) {
     status(message);
     return null;
   } finally {
+    await tabSession.close();
     broadBatchRunning=false;
     broadBatchCancelRequested=false;
     renderBroadResearch();
@@ -1181,6 +1198,7 @@ function renderResearchLog(decisions,deferred=[],elapsedMs=0){
 async function runUnifiedResearch({generate=false}={}){
   if(!workspaceReady||!workspaceOwned||workspaceLaunching||workflowRunning||broadBatchRunning||broadImportBusy||trainBatchBusy||trainImportBusy||$('interpret').disabled||$('generate').disabled)return;
   workflowRunning=true;workflowStopRequested=false;
+  const tabSession=createResearchTabSession(chrome.tabs);
   dashboardPhase('building',generate?'Finding promising route combinations…':'Preparing remaining searches…');
   $('findBestRoutes').disabled=true;
   $('findBestRoutes').textContent=generate?'Finding your routes…':'Researching routes…';
@@ -1193,7 +1211,7 @@ async function runUnifiedResearch({generate=false}={}){
   try{
     if(generate){
       $('workflowStatus').textContent='Building candidate itineraries…';
-      if(!await generateCandidateRoutes()){$('workflowStatus').textContent='Could not build routes. Review your trip details and try again.';dashboardPhase('error','Could not build routes. Open trip settings to review your details.');return;}
+      if(!await generateCandidateRoutes()){$('workflowStatus').textContent='Could not build routes. Review your trip details and try again.';dashboardPhase('error',$('generationStatus').textContent||'Could not build routes. Review your trip details and try again.');if(view.dashboard){$('dashboardAdvanced').open=true;$('tripSetup').open=true;}return;}
     }
     $('findBestRoutes').textContent='Researching routes…';$('workflowStop').disabled=false;
     const parallel=trip.researchExecution==='parallel';
@@ -1203,9 +1221,9 @@ async function runUnifiedResearch({generate=false}={}){
       adaptive:generate,
       isCached:cachedResearchTask,budget:trip.researchBudget,
       shouldStop:()=>workflowStopRequested,
-      importTask:(task,options)=>{
-        const tabOptions={...options,active:researchTabsActive(trip.researchTabMode,task.mode,{parallel,otherProviderPending:options.otherProviderPending})};
-        return task.mode==='flight'?openAndImportResearch(task,tabOptions):openAndImportTrain(task,tabOptions);
+      importTask:async(task,options)=>{
+        const tabOptions={...options,tabSession,active:researchTabsActive(trip.researchTabMode,task.mode,{parallel,otherProviderPending:options.otherProviderPending})};
+        return tabSession.record(await (task.mode==='flight'?openAndImportResearch(task,tabOptions):openAndImportTrain(task,tabOptions)));
       },
       onProgress:p=>{
         renderResearchLog(p.decisions,p.deferred,p.elapsedMs);
@@ -1229,6 +1247,7 @@ async function runUnifiedResearch({generate=false}={}){
     dashboardPhase('error','Research could not finish. Completed imports are saved; see research details.');
     status(`Route research error: ${error.message}`);
   }finally{
+    await tabSession.close();
     workflowRunning=false;workflowStopRequested=false;
     $('findBestRoutes').disabled=false;$('findBestRoutes').textContent='Find my best routes ↗';
     $('workflowStop').hidden=true;$('workflowStop').disabled=false;
@@ -1445,6 +1464,7 @@ async function generateCandidateRoutes() {
     }catch(error){nextRoutes=expandHybridGround(plan,flightRoutes,[],{maxRoutes:RESEARCH_CANDIDATE_LIMIT,bufferMinutes:Number(next.connectionBuffer)||180});groundNotice=` GTFS lookup unavailable: ${error.message}. Geographic screening still ran.`;}
     trip=next;routes=nextRoutes;sessionCleared=false;groundQuotes={};selectedComparisonId=null;
     $('showAllRouteDetails').checked=false;
+  $('showDeveloperRouteDetails').checked=false;
     $('editor').hidden=true;currentKey=null;
     await persist();render();
     const withConnections=routes.filter(route=>route.legs.length>2).length;
@@ -1459,18 +1479,21 @@ $('generate').addEventListener('click', async () => {
   if(workflowRunning||trainBatchBusy||trainImportBusy||$('interpret').disabled)return;
   await generateCandidateRoutes();
 });
-$('resetPlan').addEventListener('click', async()=>{
-  if ($('interpret').disabled || $('generate').disabled || broadImportBusy || broadBatchRunning || workflowRunning || trainBatchBusy || trainImportBusy) {
-    status('Finish the current search or interpretation before starting fresh.');
+$('resetPlan').addEventListener('click', async()=>{await resetTravelerTrip(false);});
+async function resetTravelerTrip(newTrip=false){
+  if (!workspaceReady || !workspaceOwned || workspaceLaunching || groundLookupBusy || priceTestResetInProgress || $('interpret').disabled || $('generate').disabled || broadImportBusy || broadBatchRunning || workflowRunning || trainBatchBusy || trainImportBusy) {
+    planFeedback('Finish the current search or interpretation before starting fresh.');
     return;
   }
-  if (!confirm('Clear the displayed trip, selections, route results, and unfinished edits? Your trip description, saved baggage, saved fares, and cached research will be kept.')) return;
+  if (!confirm(newTrip?'Start a new trip? The current itinerary and description will be cleared from this view. Saved fares, baggage and research caches will be kept.':'Clear the displayed trip, selections, route results, and unfinished edits? Your trip description, saved baggage, saved fares, and cached research will be kept.')) return;
   groundQuotes={};
   const description=$('request').value; // Include edits not yet saved to storage.
   trip={...DEFAULT_TRIP,researchTabMode:trip.researchTabMode,researchCaptureMode:trip.researchCaptureMode,researchExecution:trip.researchExecution,origin:'',preferred:'',destination:'',requestedRegion:'',
     startDate:'',endDate:'',request:description};
-  routes=[]; sessionCleared=true;
+  if(newTrip)trip.request='';
+  routes=[]; sessionCleared=true;selectedComparisonId=null;
   $('showAllRouteDetails').checked=false;
+  $('showDeveloperRouteDetails').checked=false;
   parsedPlan=null;parseWarnings=[];parseSource='';parsedRequest=''; // Keep diagnostics in developer console.
   activeResearchKey=null;currentKey=null;importLegKey=null;ticketEditorPair=null;
   ticketEditorRaw='';ticketEditorQuoteOptions=[];lastSavedTicketKeys=[];lastSavedFareKey=null;
@@ -1489,12 +1512,16 @@ $('resetPlan').addEventListener('click', async()=>{
   $('broadConfirmOneWay').checked=false;
   $('broadCaptureArea').hidden=true;
   setForm();showPlanPreview();showCaptureNotice();render();
-  await persist();
-  await chrome.storage.local.remove('pendingFlightCapture');
   $('tripSetup').open=true;
-  status('Started a fresh planning view. Your trip description, saved fares, and research caches are still available.');
-});
+  try{await persist();await chrome.storage.local.remove('pendingFlightCapture');}
+  catch(error){if(view.dashboard)$('dashboardAdvanced').open=true;planFeedback('Could not save the reset. Reload Waypoint to recover your saved trip. '+error.message);return;}
+  if(view.dashboard){$('dashboardAdvanced').open=true;$('tripSetup').scrollIntoView({block:'start'});}
+  if(newTrip){$('tripConstraints').open=false;$('request').focus();}
+  planFeedback(newTrip?'Describe your next trip. Saved fares and research caches are available.':'Started a fresh planning view. Your trip description, saved fares, and research caches are still available.');
+}
 $('showAllRouteDetails').addEventListener('change',render);
+$('showDeveloperRouteDetails').checked=false;
+$('showDeveloperRouteDetails').addEventListener('change',render);
 $('goal').addEventListener('change',async()=>{
   trip.goal=$('goal').value;
   updateBestValueControls();
@@ -1999,7 +2026,7 @@ chrome.storage.onChanged.addListener((changes,area)=>{
   pendingFlightCapture=changes.pendingFlightCapture.newValue||null;
   showCaptureNotice();
   $('broadConfirmOneWay').checked=false;
-  renderBroadResearch();
+  render();
   // Automated imports own their capture/save transaction; do not race them.
   if(!broadImportBusy)void autoCacheBroadCapture(pendingFlightCapture);
   if(importLegKey && pendingFlightCapture?.text)usePendingCapture();
@@ -2019,7 +2046,30 @@ $('showGoogleFlightsOverlay').addEventListener('click',async()=>{
     status('Open or refresh a Google Flights search-results tab, then press Show flight import overlay again.');
   }
 });
-$('routes').addEventListener('click', (event) => {
+$('routes').addEventListener('click', async (event) => {
+  const bookButton=event.target.closest('[data-book-itinerary]');
+  if(bookButton){
+    if(workflowRunning||selectedComparisonId!==bookButton.dataset.bookItinerary||bookButton.disabled)return;
+    const row=rankedComparisons().find(r=>String(r.route.id)===bookButton.dataset.bookItinerary);
+    if(!row)return;
+    const feedback=bookButton.closest('.selected-itinerary-actions').querySelector('[data-book-feedback]');
+    bookButton.disabled=true;
+    try{
+      const result=await openItineraryBookingLinks(chrome.tabs,row);
+      feedback.textContent=`Opened ${result.opened} search/directions tab(s).${result.failed?` ${result.failed} could not open; use the individual search buttons.`:''}${result.unavailable.length?` No automatic link for ${result.unavailable.join(', ')}.`:''} No tickets purchased.`;
+    }finally{bookButton.disabled=false;}
+    return;
+  }
+  const exportButton=event.target.closest('[data-copy-itinerary]');
+  if(exportButton){
+    const row=rankedComparisons().find(r=>String(r.route.id)===exportButton.dataset.copyItinerary);
+    if(!row||selectedComparisonId!==exportButton.dataset.copyItinerary)return;
+    const actions=exportButton.closest('.selected-itinerary-actions'),feedback=actions.querySelector('[data-copy-feedback]'),fallback=actions.querySelector('textarea');
+    const text=itineraryText(row,comparisonCity);
+    try{await navigator.clipboard.writeText(text);feedback.textContent='Travel plan copied.';fallback.hidden=true;}
+    catch{fallback.value=text;fallback.hidden=false;fallback.focus();fallback.select();feedback.textContent='Clipboard unavailable. Select and copy the travel plan below.';}
+    return;
+  }
   const choose=event.target.closest('[data-choose-route]');
   if(choose&&view.dashboard&&!workflowRunning&&['complete','idle'].includes(document.body.dataset.researchPhase)){
     selectedComparisonId=choose.dataset.chooseRoute;render();$('routeResults').scrollIntoView({block:'start'});return;
@@ -2222,10 +2272,11 @@ async function init() {
     // A previously saved country may require Groq. Don't fail extension startup.
     routes = view.autoStart ? [] : (Array.isArray(saved.routes) ? saved.routes : []);
     if (!view.autoStart && !routes.length && !sessionCleared) {
-      try { routes=generatePlannedRoutes(generationPlan(trip),{destinationCandidates,maxRoutes:RESEARCH_CANDIDATE_LIMIT}); }
+      try { const guarded=protectReviewedTrip(trip,{parsedPlan,parsedRequest});if(guarded.error)planFeedback(guarded.error);else routes=generatePlannedRoutes(generationPlan(guarded.trip),{destinationCandidates,maxRoutes:RESEARCH_CANDIDATE_LIMIT}); }
       catch { routes=[]; }
     }
     render();
+    if(view.dashboard&&sessionCleared){$('dashboardAdvanced').open=true;$('tripSetup').open=true;dashboardPhase('idle','Describe your next trip or review your trip details.');}
     showCaptureNotice();
     status(priceTestMode ? 'Price import test ready. All flight searches start uncached; your routes and trip details remain.' : refreshFlightCount?`Ready. ${refreshFlightCount} older flight search(es) need refresh for corrected arrival dates. Other saved research is preserved.`:'Ready. Your data stays in this Chrome extension’s local storage.');
     if(pendingFlightCapture&&!view.autoStart) void autoCacheBroadCapture(pendingFlightCapture);
