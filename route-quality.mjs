@@ -1,4 +1,5 @@
 import {connectionWindows} from './connection-windows.mjs';
+import {regionalReservationLimit} from './regional-hubs.mjs';
 // Quality and diversity of *unpriced candidate patterns*. These heuristics never
 // assert that a proposed flight or transfer exists. Verified fares are ranked
 // separately by core.rankRoutes after travelers save them.
@@ -44,8 +45,23 @@ export function chooseDiverseRoutes(flightRoutes,groundCandidates,{maxRoutes=5,f
   // scores higher. Present one alternative flight and one ground strategy when
   // available. Don't force five results if no distinct strategies remain.
   if(flightRoutes.length)add({route:flightRoutes[0]});
-  if(result.length<maxRoutes){const flight=ordered.find(e=>category(e.route)==='connecting'&&!used.has(e.route.id));if(flight)add(flight);}
+  if(result.length<maxRoutes){const flight=ordered.find(e=>category(e.route)==='connecting'&&!e.route.regionalHub&&!used.has(e.route.id))||ordered.find(e=>category(e.route)==='connecting'&&!used.has(e.route.id));if(flight)add(flight);}
   if(result.length<maxRoutes){const ground=ordered.find(e=>category(e.route)==='ground');if(ground)add(ground);}
+  // Reserve a bounded share for regional feeder hypotheses before speculative
+  // ground variants crowd them out. Never count a hybrid as a regional flight.
+  // Leave the existing direct, connecting and ground references intact.
+  const regionalLimit=regionalReservationLimit(flightRoutes,maxRoutes);
+  const isRegional=r=>!r.networkEvidence&&!!r.regionalHub;
+  let regionalCount=result.filter(isRegional).length;
+  // Protect strong hypotheses first; among equally strong options, prefer
+  // fewer additional unique leg searches, then the geographic score.
+  const remainingRegional=flightRoutes.filter(r=>isRegional(r)&&!used.has(r.id)&&['high','moderate'].includes(r.regionalHub.priority));
+  while(result.length<maxRoutes&&regionalCount<regionalLimit&&remainingRegional.length){
+    const existing=new Set(result.flatMap(r=>r.legs.map(l=>l.key||`${l.mode}|${l.from}|${l.to}|${l.date}`)));
+    const extra=r=>new Set(r.legs.map(l=>l.key||`${l.mode}|${l.from}|${l.to}|${l.date}`).filter(k=>!existing.has(k))).size;
+    remainingRegional.sort((a,b)=>Number(b.regionalHub.priority==='high')-Number(a.regionalHub.priority==='high')||extra(a)-extra(b)||a.regionalHub.score-b.regionalHub.score);
+    if(add({route:remainingRegional.shift()}))regionalCount++;
+  }
   while(result.length<maxRoutes){
     const choices=ordered.filter(e=>!used.has(e.route.id)&&!usedGround.has(groundKey(e.route)));
     if(!choices.length)break;

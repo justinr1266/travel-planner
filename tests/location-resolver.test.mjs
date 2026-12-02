@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {resolveLocation,resolveSuggestedDestination,findExplicitEndpoints,findExplicitPreferred,countryCode,fold,locationMentionedInText} from '../location-resolver.mjs';
-import {buildCatalog} from '../scripts/sync-airports.mjs';
+import {buildCatalog,mergeAirportSizes} from '../scripts/sync-airports.mjs';
 const sample=[
  ['MRS','Marseille','FR','Marseille Provence Airport','airport'],
  ['LYS','Lyon','FR','Lyon Saint Exupery Airport','airport'],
@@ -43,6 +43,8 @@ test('Airport sync parser filters unscheduled and non-IATA facilities',()=>{
  const catalog=buildCatalog(csv);
  const codes=new Set(catalog.map(row=>row[0]));
  assert.ok(codes.has('HEL'));
+ assert.equal(catalog.find(r=>r[0]==='HEL')[7],'large_airport');
+ assert.equal(catalog.find(r=>r[0]==='AAA')[7],'medium_airport');
  assert.ok(!codes.has('XZZ'));
  assert.ok(!codes.has('GOOD'));
  assert.equal(codes.size,112); // 110 valid US + HEL + MIL metro
@@ -100,4 +102,16 @@ test('generic place-evidence guard rejects a real but unmentioned airport',()=>{
   assert.equal(findExplicitPreferred(request,{records,country:'ES'}).code,'SPC');
   assert.equal(locationMentionedInText(request,'LPQ',{records}),null);
   assert.ok(locationMentionedInText(request,'SPC',{records}));
+});
+
+
+test('size-only sync preserves catalog identity, coordinates and metro codes',()=>{
+ const current=[['ABC','Original City','US','Original Airport','airport',10,20],['DEF','Other','US','Other','airport',11,21],['MIL','Milan','IT','Milan','metro']];
+ const fresh=[['ABC','Changed City','US','New name','airport',30,40,'large_airport'],['XYZ','New airport','US','New airport','airport',1,2,'small_airport']];
+ const merged=mergeAirportSizes(current,fresh);
+ assert.deepEqual(merged[0],[...current[0],'large_airport']);
+ assert.deepEqual(merged[1],[...current[1],null]);
+ assert.deepEqual(merged[2],current[2]);
+ assert.equal(merged.length,current.length);
+ assert.equal(current[0].length,7);
 });

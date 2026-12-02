@@ -10,7 +10,13 @@
   <header class="topbar">
     <div class="wordmark"><span class="brand-mark">↗</span><span>waypoint<span class="brand-dot">.</span></span></div><span class="brand-caption">Travel smarter</span>
   </header>
-  <main>
+  <section id="workspaceNotice" class="workspace-notice" hidden role="status">
+    <h2 id="workspaceNoticeTitle">Waypoint is open in another view</h2>
+    <p id="workspaceNoticeText">Return to the active workspace to keep planning.</p>
+    <button id="focusWorkspace" class="primary full" type="button">Return to workspace</button>
+    <button id="retryWorkspace" class="ghost full" type="button">Reload this view</button>
+  </section>
+  <main id="planningMain" inert>
     <section class="hero">
       <p class="eyebrow">YOUR TRIP, REIMAGINED</p>
       <h1>Where to next?</h1>

@@ -163,7 +163,7 @@ The vacation destination is fixed: do not propose new destinations. Return up to
 - inbound: airports between PRIMARY DESTINATION and FINAL ENDPOINT.
 The final endpoint is allowed as an outbound connection (e.g. Barcelona > Madrid > La Palma > Madrid).
 The initial origin is allowed as an inbound connection when meaningful.
-Prioritize plausible major transfer hubs and geographic efficiency over obscure airports; do not invent service, dates, fares, transfers, or booking options.
+Consider regional feeder hubs near the primary destination as well as major transfer hubs near the start or finish, especially for islands or smaller airports. Prioritize plausible transfer hubs and geographic efficiency over obscure airports; do not invent service, dates, fares, transfers, or booking options.
 Exclude each journey's own start and endpoint from that journey's hubs. Provide code, actual airport city, country; use genuine IATA codes only when confident. Return fewer if uncertain.
 Return ONLY JSON matching the schema. Proposed airport codes will be independently checked against a directory. Do not treat the directory as proof of flight availability.`;
   const payload={origin,primary,final,departure:body.startDate,arrival:body.endDate,

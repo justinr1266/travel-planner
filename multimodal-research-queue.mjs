@@ -19,13 +19,14 @@ export async function runMultimodalResearchQueue({getContext,importTask,isCached
     return {tasks,deferred,deferredKeys,ranked};
   };
   const publish=()=>{
-    const {tasks,deferred}=pending();
+    const {tasks,deferred,ranked}=pending();
     report.deferred=deferred;
     report.remaining={flight:0,train:0};
     for(const t of tasks)if(!isCached(t))report.remaining[t.mode]++;
+    report.planned=Object.fromEntries(['flight','train'].map(mode=>[mode,report.attempted[mode]+Math.min(limit-report.attempted[mode],ranked.filter(t=>t.mode===mode).length)]));
     report.elapsedMs=Math.max(0,now()-batchStarted);
     const activeTasks=[...active.values()].map(entry=>entry.task);
-    onProgress({...report,attempted:{...report.attempted},imported:{...report.imported},remaining:{...report.remaining},decisions:report.decisions.map(d=>({...d})),failures:[...report.failures],deferred:[...report.deferred],activeTasks,current:activeTasks[0]||null});
+    onProgress({...report,attempted:{...report.attempted},imported:{...report.imported},remaining:{...report.remaining},planned:{...report.planned},decisions:report.decisions.map(d=>({...d})),failures:[...report.failures],deferred:[...report.deferred],activeTasks,current:activeTasks[0]||null});
   };
   const dispatch=(next,ranked)=>{
     // Reserve synchronously before starting any async work; neither provider

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {estimateRoute,researchKey} from '../broad-research.mjs';
-import {itineraryPriceDisplay,legPriceDisplay} from '../itinerary-display.mjs';
+import {itineraryPriceDisplay,legPriceDisplay,journeyTiming,sameAirportConnectionMinutes,compactCityLabel} from '../itinerary-display.mjs';
 import {buildRoundTripTicket} from '../roundtrip-tickets.mjs';
 const leg=(from,to,date,mode='flight')=>({from,to,date,mode,key:`${from}|${to}|${date}|${mode}`});
 const out=leg('BCN','SPC','2027-01-11'),back=leg('SPC','MAD','2027-01-18');
@@ -61,4 +61,43 @@ test('assumed local transfer displays its own fare status and total label',()=>{
   const selected=[{kind:'assumed_transfer_estimate',costEur:10}];
   assert.equal(legPriceDisplay(selected[0]).label,'Assumed local transfer fare');
   assert.equal(itineraryPriceDisplay({route:{legs:[{}]},selected,known:10}).label,'Total incl. assumed transfers');
+});
+
+test('timeline displays exact selected carrier and overnight clocks, never fabricates a schedule',()=>{
+  const chosen={option:{carrier:'Vueling',departureClock:'23:10',arrivalClock:'00:40',arrivalDayOffset:1,stops:0}};
+  assert.deepEqual(journeyTiming(out,chosen),{departure:'23:10',arrival:'00:40',arrivalOffset:1,carrier:'Vueling',stops:0});
+  assert.deepEqual(journeyTiming(out,{kind:'verified',option:null}),{departure:null,arrival:null,arrivalOffset:null,carrier:'',stops:null});
+  assert.equal(journeyTiming(out,{option:{departureClock:'09:00',arrivalClock:'10:00'}}).arrivalOffset,null);
+});
+test('train timing uses the selected operator and inferable arrival offset only',()=>{
+  const train=leg('BCN','MAD','2027-01-11','train');
+  const option={operator:'Renfe',departureClock:'23:00',arrivalClock:'01:00',duration:'2h'};
+  assert.equal(journeyTiming(train,{option}).arrivalOffset,1);
+  assert.equal(journeyTiming(train,{option}).carrier,'Renfe');
+  assert.equal(journeyTiming(train,{option:{...option,duration:''}}).arrivalOffset,null);
+});
+test('connection gap only compares known local clocks at the same airport and excludes the preferred stay',()=>{
+  const a={leg:leg('BCN','LPA','2027-01-11'),option:{departureClock:'07:00',arrivalClock:'09:35',arrivalDayOffset:0}};
+  const b={leg:leg('LPA','SPC','2027-01-11'),option:{departureClock:'11:50',arrivalClock:'12:40',arrivalDayOffset:0}};
+  assert.equal(sameAirportConnectionMinutes(a,b,'SPC'),135);
+  assert.equal(sameAirportConnectionMinutes(a,b,'LPA'),null);
+  assert.equal(sameAirportConnectionMinutes({...a,option:{...a.option,arrivalDayOffset:undefined}},b,'SPC'),null);
+  assert.equal(sameAirportConnectionMinutes(a,{...b,leg:{...b.leg,from:'TFN'}},'SPC'),null);
+  assert.equal(sameAirportConnectionMinutes(a,{...b,option:{...b.option,departureClock:'08:00'}},'SPC'),null);
+  assert.equal(sameAirportConnectionMinutes({...a,option:{...a.option,arrivalClock:'00:35',arrivalDayOffset:1}},{...b,leg:{...b.leg,date:'2027-01-12'},option:{...b.option,departureClock:'02:50'}},'SPC'),135);
+});
+test('long island labels are shortened without losing the airport identity in the renderer',()=>{
+  assert.equal(compactCityLabel('Sta Cruz de la Palma, La Palma Island'),'La Palma');
+  assert.equal(compactCityLabel('Gran Canaria Island'),'Gran Canaria');
+  assert.equal(compactCityLabel('Barcelona'),'Barcelona');
+  const js=readFileSync(new URL('../panel.mjs',import.meta.url),'utf8');
+  assert.match(js,/class="journey-code">\$\{escapeHtml\(code\)\}/);
+});
+test('each journey exposes one search action and keeps manual controls behind a disclosure',()=>{
+  const js=readFileSync(new URL('../panel.mjs',import.meta.url),'utf8');
+  const [main,tools]=js.split('class="journey-main"')[1].split('class="journey-tools"');
+  assert.match(main,/data-search=/);
+  assert.doesNotMatch(main,/data-import-flight|data-import-train|data-edit=/);
+  assert.match(tools,/data-import-flight/);assert.match(tools,/data-import-train/);assert.match(tools,/data-edit=/);
+  assert.match(js,/openJourneyTools.has/);assert.match(js,/openDiagnostics.has/);
 });

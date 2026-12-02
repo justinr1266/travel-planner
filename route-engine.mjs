@@ -2,6 +2,7 @@
 // The LLM suggests places, airport directory validates those places, this module
 // builds the same simple itinerary patterns for any region/country.
 import { legKey, parseISODate } from './core.mjs';
+import { discoverRegionalHubs } from './regional-hubs.mjs';
 import { LOCATION_RECORDS, resolveLocation, resolveSuggestedDestination } from './location-resolver.mjs';
 
 const DAY=86400000;
@@ -23,7 +24,7 @@ export function potentialPrimaryStay(nodes,dates,primary) {
     possibleNights:daysBetween(dates[index-1],dates[index]),verified:false};
 }
 
-export function generatePlannedRoutes(plan,{maxRoutes=5,destinationCandidates=[],connectionCandidates=null,records=LOCATION_RECORDS}={}) {
+export function generatePlannedRoutes(plan,{maxRoutes=5,destinationCandidates=[],connectionCandidates=null,regionalDiscovery=false,records=LOCATION_RECORDS}={}) {
   if (!plan?.origin || !plan?.destination) throw new Error('Specify an origin and final destination.');
   if(!Number.isInteger(maxRoutes)||maxRoutes<1||maxRoutes>20)throw new Error('Invalid route limit.');
   const origin=resolveLocation(plan.origin,{records})?.code;
@@ -57,6 +58,17 @@ export function generatePlannedRoutes(plan,{maxRoutes=5,destinationCandidates=[]
       const alt=resolveLocation(altName,{records})?.code;
       if(alt && ![origin,preferred].includes(alt))
         suggestions.push({code:preferred,name,outboundVia:[alt],inboundVia:[],source:'traveler'});
+    }
+    if(plan.max_connections!==0 && regionalDiscovery) {
+      const outbound=discoverRegionalHubs(origin,preferred,{records,limit:3});
+      const inbound=discoverRegionalHubs(final,preferred,{records,limit:1});
+      // Keep one option for the return direction even with a small generation cap.
+      const addRegional=(hub,direction)=>suggestions.push({code:preferred,name,
+        outboundVia:direction==='outbound'?[hub.code]:[],inboundVia:direction==='inbound'?[hub.code]:[],
+        source:'regional',regionalHub:{...hub,direction}});
+      if(outbound[0])addRegional(outbound[0],'outbound');
+      if(inbound[0])addRegional(inbound[0],'inbound');
+      for(const hub of outbound.slice(1))addRegional(hub,'outbound');
     }
     if(plan.max_connections!==0 && connectionCandidates) {
       // Only one proposed connection per direction until real schedules exist.
@@ -118,7 +130,9 @@ export function generatePlannedRoutes(plan,{maxRoutes=5,destinationCandidates=[]
       id:`generic-${routes.length+1}-${item.code.toLowerCase()}`,
       name:`Visit ${item.name}` + (item.outboundVia.length?` · outbound via ${cities[item.outboundVia[0]]}`:'') +
         (item.inboundVia.length?` · return via ${cities[item.inboundVia[0]]}`:''),
-      details:item.source==='ai' ? 'AI-proposed connection airport(s). Flight service and connections unverified.' :
+      ...(item.regionalHub?{regionalHub:item.regionalHub}:{}),
+      details:item.source==='regional' ? 'Geographically screened regional connection; flight service and fares require research.' :
+        item.source==='ai' ? 'AI-proposed connection airport(s). Flight service and connections unverified.' :
         item.source==='traveler' ? 'Traveler-specified intermediate stop. Connections unverified.' :
         'Location-aware candidate only. Travel inventory and availability unverified.',
       legs,places:cities,primaryStay:stay,warnings,objective:goal,

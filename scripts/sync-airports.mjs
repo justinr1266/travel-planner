@@ -34,7 +34,7 @@ export function buildCatalog(csv) {
     const lat=Number(get('latitude_deg')),lon=Number(get('longitude_deg'));
     const record=[code,city,country,label,'airport',
       get('latitude_deg')!==''&&Number.isFinite(lat)&&Math.abs(lat)<=90?lat:null,
-      get('longitude_deg')!==''&&Number.isFinite(lon)&&Math.abs(lon)<=180?lon:null];
+      get('longitude_deg')!==''&&Number.isFinite(lon)&&Math.abs(lon)<=180?lon:null, get('type')];
     const old=records.get(code);
     if(!old || get('type')==='large_airport') records.set(code,record);
   }
@@ -43,6 +43,12 @@ export function buildCatalog(csv) {
   records.set('MIL',['MIL','Milan','IT','Milan (all airports)','metro']);
   if(records.size<100) throw new Error('Too few airports: download may be truncated');
   return [...records.values()].sort((a,b)=>a[0].localeCompare(b[0]));
+}
+// Add only size metadata to the bundled snapshot; keep coordinates, names,
+// landmass matching and existing airport codes unchanged.
+export function mergeAirportSizes(existing,source){
+  const sizes=new Map(source.filter(row=>row[4]==='airport'&&row[7]).map(row=>[row[0],row[7]]));
+  return existing.map(row=>row[4]==='airport'?[...row.slice(0,7),sizes.get(row[0])??row[7]??null]:row);
 }
 const runningDirect=process.argv[1] && fileURLToPath(import.meta.url)===path.resolve(process.argv[1]);
 if(runningDirect) {
@@ -53,13 +59,25 @@ if(runningDirect) {
       if(!response.ok) throw new Error(`OurAirports download failed: HTTP ${response.status}`);
       return response.text();
     })();
-    const records=buildCatalog(data);
+    let records=buildCatalog(data);
+    const today=new Date().toISOString().slice(0,10);
+    let meta={source:'OurAirports',count:records.length,generatedAt:today,sizesSyncedAt:today};
+    if(process.argv.includes('--sizes-only')){
+      const {AIRPORT_RECORDS,AIRPORT_CATALOG_META}=await import('../airport-catalog.mjs');
+      const freshCodes=new Set(records.filter(row=>row[7]).map(row=>row[0]));
+      const airports=AIRPORT_RECORDS.filter(row=>row[4]==='airport');
+      const coverage=airports.filter(row=>freshCodes.has(row[0])).length/airports.length;
+      if(coverage<.8)throw new Error('Airport size source matched fewer than 80% of existing airport codes; leaving catalog unchanged.');
+      records=mergeAirportSizes(AIRPORT_RECORDS,records);
+      meta={...AIRPORT_CATALOG_META,sizesSyncedAt:today};
+    }
     const output=`// Generated from OurAirports public-domain airports.csv on ${new Date().toISOString().slice(0,10)}.\n`+
       `// Airport-directory entries are not proof of flight operations or prices.\n`+
       `export const AIRPORT_RECORDS = ${JSON.stringify(records)};\n`+
-      `export const AIRPORT_CATALOG_META = ${JSON.stringify({source:'OurAirports',count:records.length,generatedAt:new Date().toISOString().slice(0,10)})};\n`;
+      `export const AIRPORT_CATALOG_META = ${JSON.stringify(meta)};\n`;
     const target=fileURLToPath(new URL('../airport-catalog.mjs',import.meta.url));
-    await fs.writeFile(target,output);
-    console.log(`Wrote ${records.length} IATA airport entries to airport-catalog.mjs. Reload Chrome and restart your local server.`);
+    await fs.writeFile(`${target}.tmp`,output);
+    await fs.rename(`${target}.tmp`,target);
+    console.log(`Wrote ${records.length} IATA entries; ${records.filter(row=>row[7]).length} with size classifications. Reload Chrome and restart your local server.`);
   } catch(error) {console.error(error.message);process.exitCode=1;}
 }

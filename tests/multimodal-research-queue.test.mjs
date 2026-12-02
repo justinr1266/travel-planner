@@ -111,6 +111,7 @@ test('parallel workers overlap, refill independently, reuse separate tabs and re
   const promise=runMultimodalResearchQueue(b.args);await turn();
   assert.equal(b.peak(),2);assert.equal(b.calls[0].task.key,key(direct));
   assert.ok(b.progress.some(p=>p.activeTasks.length===2));
+  assert.deepEqual(b.progress.find(p=>p.activeTasks.length===2).planned,{flight:3,train:2});
   time=2100;b.finish('flight');await turn();
   assert.equal(b.inFlight.size,2);assert.equal(b.calls[2].task.mode,'flight');assert.equal(b.calls[2].options.reuseTabId,7);
   time=3100;b.finish('train');await turn();
@@ -121,12 +122,14 @@ test('parallel workers overlap, refill independently, reuse separate tabs and re
   assert.ok(report.decisions.reduce((sum,d)=>sum+d.elapsedMs,0)>report.elapsedMs);
   assert.equal(report.decisions[0].startedOffsetMs,0);assert.equal(report.decisions[2].startedOffsetMs,2000);
   assert.deepEqual(report.remaining,{flight:0,train:0});
+  assert.deepEqual(report.planned,{flight:3,train:2});
   assert.equal(b.progress.at(-1).activeTasks.length,0);
 });
 test('parallel stop drains both active imports and continuation skips their cached keys',async()=>{
   const b=controlledBatch();const promise=runMultimodalResearchQueue(b.args);await turn();
   b.stop();b.finish('train');await turn();assert.equal(b.calls.length,2);assert.equal(b.inFlight.size,1);
   b.finish('flight');const report=await promise;assert.equal(report.stopped,true);assert.deepEqual(report.imported,{flight:1,train:1});
+  assert.deepEqual(report.planned,{flight:3,train:2});
   const resumed=await runMultimodalResearchQueue({...b.args,shouldStop:()=>false,importTask:async task=>{assert.ok(!b.done.has(task.key));b.done.add(task.key);return {ok:true};}});
   assert.deepEqual(resumed.imported,{flight:2,train:1});
 });

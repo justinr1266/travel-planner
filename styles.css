@@ -167,3 +167,113 @@ label{font-size:12px}input,select,textarea{border-color:#c9d3c9;border-radius:8p
 
 /* Separate simultaneously active provider searches without expanding diagnostics. */
 .workflow-progress { white-space: pre-line; }
+
+/* Full-page workspace uses the same controls and result renderers as the panel. */
+#planningMain[hidden],.workspace-notice[hidden]{display:none}
+.workspace-notice{max-width:460px;margin:28px auto;padding:24px;background:#fffefa;border:1px solid var(--border);border-radius:14px}
+.workspace-notice p{color:var(--muted);line-height:1.6}
+.dashboard-view .topbar{padding-inline:max(24px,calc((100vw - 1280px)/2));height:66px}
+.dashboard-view main{max-width:1280px;padding:0 24px 40px}
+.dashboard-view .hero{padding:30px 0 16px}
+.dashboard-view .hero h1{font-size:clamp(32px,4vw,46px)}
+.dashboard-view .hero>p:not(.eyebrow){max-width:72ch;font-size:14px}
+.dashboard-view .step-nav{max-width:520px;margin:4px 0 20px}
+.workspace-layout{display:grid;grid-template-columns:minmax(290px,360px) minmax(0,1fr);gap:24px;align-items:start}
+.workspace-plan,.workspace-results{min-width:0}
+.dashboard-view .workspace-plan>#tripSetup{margin-top:0}
+.dashboard-view .workspace-results>.research-stage{margin:0 0 24px;padding:18px;background:#fffefa;border:1px solid var(--border);border-radius:14px;box-shadow:0 1px 2px #1b39270b}
+.dashboard-view .workspace-results .research-metrics{gap:10px}
+.dashboard-view .workspace-results .research-metrics>div{padding:12px}
+.dashboard-view .workspace-results .research-metrics strong{font-size:26px}
+.dashboard-view .workspace-results .workflow-progress{font-size:13px}
+.dashboard-view .route-summary{padding:17px 19px}
+.dashboard-view .route-head h3{font-size:16px}
+.dashboard-view .route-cost{font-size:25px}
+.dashboard-view .route-path{padding:10px 12px}
+.dashboard-view .route-stay-short{font-size:13px}
+.dashboard-view .route-summary-footer{font-size:12px}
+.dashboard-view .route-body{padding:15px 19px}
+.dashboard-view .route-shortlist{padding:16px}
+.dashboard-view .results-head h2{font-size:30px}
+@media(max-width:760px){.workspace-layout{grid-template-columns:minmax(0,1fr);gap:10px}.dashboard-view main{padding-inline:14px}.dashboard-view .hero{padding-top:20px}.dashboard-view .route-summary{padding:13px}.dashboard-view .route-cost{font-size:21px}}
+
+/* A focused live research screen, not a duplicated trip editor. */
+.research-dashboard main{max-width:1000px;padding:0 24px 40px}
+.research-dashboard .hero{text-align:center;padding:26px 0 8px}
+.research-dashboard .hero h1{font-size:clamp(29px,4vw,42px);margin:5px 0}
+.research-dashboard .hero>p:not(.eyebrow){margin:6px auto 0}
+.research-dashboard .step-nav[hidden],.research-dashboard .route-shortlist .broad-title[hidden]{display:none}
+.research-dashboard #tripSnapshot{margin:12px auto 16px;max-width:660px;text-align:center;padding:12px 16px}
+.research-dashboard #researchStage{margin:0;padding:18px 22px;border:1px solid var(--border);background:#fffefa;border-radius:14px}
+.research-dashboard #researchStage>.eyebrow{display:none}
+.dashboard-progress-heading,.provider-progress-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.dashboard-progress-heading h2{font-size:18px;margin:0;font-weight:650}
+#dashboardElapsed,.provider-progress-heading span{font-variant-numeric:tabular-nums;color:var(--muted);font-size:12px}
+#dashboardPhaseMessage{margin:5px 0 14px}
+.provider-progress-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.provider-progress{min-width:0}
+.provider-progress progress{display:block;appearance:none;width:100%;height:9px;margin:8px 0;border:0;border-radius:99px;overflow:hidden;background:#e5eae1;accent-color:var(--primary)}
+.provider-progress progress::-webkit-progress-bar{background:#e5eae1;border-radius:99px}
+.provider-progress progress::-webkit-progress-value{background:var(--primary);border-radius:99px;transition:width .25s ease}
+.provider-progress small{display:block;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.dashboard-progress-note{font-size:11px;margin:12px 0 0}
+.research-dashboard #researchStage>button{width:auto;margin:10px 6px 0 0;padding:8px 12px;font-size:12px}
+.research-dashboard[data-research-phase="building"] #findBestRoutes,.research-dashboard[data-research-phase="running"] #findBestRoutes,.research-dashboard #continueResearch:disabled{display:none}
+.research-dashboard #routeResults{margin:22px 0 8px}
+.research-dashboard #routeResults h2{font-size:26px}
+.research-dashboard .route-shortlist{margin:0 0 8px;padding:8px 14px;background:transparent;box-shadow:none;border:0}
+.research-dashboard #resultBestValueControls{max-width:440px;margin:auto}
+.research-dashboard #resultBestValueControls label{margin:0;text-align:center;font-size:11px}
+.research-dashboard #resultBestValueControls .range-ends{margin:4px 0 0}
+.research-dashboard #resultTimeWeight{height:14px;margin:0}
+.research-dashboard #resultBestValueWeights{font-size:11px;margin:2px 0 6px}
+.research-dashboard #broadSummary{display:none}
+.research-dashboard #resultFareNotice{margin:8px 0 0;font-size:11px;text-align:center}
+.research-dashboard .route-summary{padding:13px 16px}
+.research-dashboard .route-path{margin-top:8px;padding:7px 10px}
+.research-dashboard .route-stay-short,.research-dashboard .route-summary-footer{margin-top:6px}
+.research-dashboard #showAllRouteDetailsLabel{margin:3px 0 6px;font-size:11px}
+.research-dashboard[data-research-phase="building"] #routeDetails,.research-dashboard[data-research-phase="building"] #routeResults,.research-dashboard[data-research-phase="building"] .route-shortlist{display:none}
+.research-dashboard .dashboard-advanced{margin-top:20px;background:transparent;box-shadow:none}
+.research-dashboard .dashboard-advanced>summary{font-size:12px;color:var(--muted)}
+.research-dashboard .dashboard-advanced #status{margin-top:12px}
+.research-dashboard footer:empty{display:none}
+@media(max-width:600px){.research-dashboard main{padding-inline:14px}.research-dashboard #researchStage{padding:14px}.provider-progress-grid{grid-template-columns:1fr;gap:12px}.research-dashboard .route-summary{padding:12px}}
+
+/* Live discovery becomes a compact decision view once the batch finishes. */
+.research-dashboard[data-research-phase="complete"] #researchStage{padding:10px 16px}
+.research-dashboard[data-research-phase="complete"] .dashboard-progress-heading h2{font-size:14px;color:var(--primary)}
+.research-dashboard[data-research-phase="complete"] .provider-progress-grid,.research-dashboard[data-research-phase="complete"] .dashboard-progress-note{display:none}
+.research-dashboard[data-research-phase="complete"] #dashboardPhaseMessage{margin:4px 0 0;font-size:12px}
+.research-dashboard[data-research-phase="complete"] #researchStage>#findBestRoutes{font-size:11px;background:transparent;color:var(--primary);border:1px solid var(--border);box-shadow:none;padding:6px 10px;margin-top:8px}
+.research-dashboard .comparison-path{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;margin-top:9px;padding:9px 12px;background:var(--surface);border-radius:8px}
+.comparison-stop{min-width:0;max-width:180px;display:flex;flex-direction:column;gap:2px;text-align:center;align-items:center;flex:1 1 62px;overflow-wrap:anywhere}
+.comparison-stop strong{font-size:15px;letter-spacing:.4px;line-height:1.1}
+.comparison-city{font-size:11px;line-height:1.25;color:var(--muted)}
+.comparison-stop:not(:has(strong)) .comparison-city{font-weight:650;color:var(--ink)}
+.comparison-stop.preferred-stop{background:#dce8d8;border-radius:7px;padding:6px 8px;color:var(--primary)}
+.comparison-stop.preferred-stop .comparison-city{color:var(--primary)}
+.comparison-segment{display:flex;flex-direction:column;align-items:center;gap:2px;flex:0 0 auto;color:var(--muted)}
+.comparison-segment>span{font-size:17px;line-height:1}
+.comparison-segment small{font-size:9px;line-height:1.1}
+.research-dashboard .route-summary-footer>span:first-child:empty{display:none}
+.research-dashboard .expand-label{margin-left:auto}
+.research-dashboard .route-summary-footer{color:#79613e}
+.research-dashboard #backToComparisons[hidden]{display:none}
+.research-dashboard #backToComparisons{font-size:12px;margin-bottom:6px;color:var(--primary)}
+.research-dashboard .choose-itinerary{display:block;margin:12px 0 0 auto;padding:9px 16px}
+.research-dashboard.itinerary-selected #resultBestValueControls{display:none}
+@media(max-width:600px){.research-dashboard .comparison-path{gap:7px;padding:8px}.comparison-stop{flex-basis:48px}.comparison-city{font-size:10px}.comparison-segment small{font-size:8px}}
+
+/* Compact journey timeline, shared by the comparison and selected itinerary. */
+.journey-timeline{display:grid;gap:0}
+.leg.journey-leg{display:grid;grid-template-columns:28px minmax(0,1fr) auto;align-items:start;gap:5px 10px;padding:12px 0;border-top:1px solid var(--border)}
+.journey-timeline>.journey-leg:first-child{border-top:0;padding-top:3px}
+.journey-icon{display:grid;place-items:center;width:28px;height:28px;border-radius:8px;background:var(--surface);color:var(--primary);font-size:18px}
+.journey-main{min-width:0;overflow-wrap:anywhere}.journey-meta{font-size:11px;line-height:1.45;color:var(--muted)}
+.journey-title{font-size:13px;font-weight:680;line-height:1.4;margin:2px 0 3px}.journey-code{color:var(--muted);font-size:10px;font-weight:650;white-space:nowrap}.journey-arrow{color:var(--muted);font-weight:450}
+.journey-clock{font-size:17px;font-weight:680;line-height:1.35;font-variant-numeric:tabular-nums;color:var(--ink)}.journey-clock>span{color:var(--muted);font-weight:450}.journey-clock small{font-size:10px;color:var(--muted);font-weight:500}.journey-unknown{font-size:11px;font-weight:500;color:var(--muted)}
+.journey-actions{display:flex;flex-direction:column;align-items:flex-end;gap:6px;max-width:112px;text-align:right}.journey-fare{font-size:16px;font-weight:750;line-height:1.2;color:var(--primary);white-space:nowrap;font-variant-numeric:tabular-nums}.journey-fare small{display:block;font-size:9px;color:var(--muted);font-weight:500;white-space:normal}.journey-search{font-size:10px;padding:5px 8px;white-space:nowrap}
+.journey-tools{grid-column:2/-1;margin:0;color:var(--muted);min-width:0}.journey-tools>summary{font-size:10px;cursor:pointer;display:list-item;width:fit-content;padding:2px 0;color:var(--muted)}.journey-tools[open]{padding-bottom:4px}.journey-tools-content{padding:8px;border:1px solid var(--border);border-radius:8px;margin-top:4px}.journey-tool-buttons{display:flex;flex-wrap:wrap;gap:5px;margin-top:5px}.journey-tool-buttons button{font-size:10px;padding:5px 8px}.journey-gap{margin:0 0 0 38px;padding:5px 0;font-size:10px;color:var(--muted);border-top:1px dashed var(--border)}.journey-stay{display:flex;align-items:center;gap:10px;background:#edf3e9;border-radius:8px;padding:9px 10px;margin:5px 0 9px;color:var(--primary)}.journey-stay>span{font-size:19px}.journey-stay strong{font-size:12px;display:block}.journey-stay small{display:block;font-size:10px;color:var(--muted)}
+.research-dashboard .journey-leg{grid-template-columns:34px minmax(0,1fr) auto;gap:6px 12px;padding:13px 0}.research-dashboard .journey-icon{width:34px;height:34px}.research-dashboard .journey-title{font-size:15px}.research-dashboard .journey-clock{font-size:20px}.research-dashboard .journey-unknown{font-size:12px}.research-dashboard .journey-fare{font-size:19px}.research-dashboard .journey-search{font-size:11px}.research-dashboard .journey-gap{margin-left:46px}.route-diagnostics{margin-top:10px}.route-diagnostics>summary{color:var(--muted);font-size:10px}
+@media(max-width:420px){.leg.journey-leg,.research-dashboard .journey-leg{grid-template-columns:24px minmax(0,1fr) auto;gap:4px 7px}.journey-icon,.research-dashboard .journey-icon{width:24px;height:24px}.journey-title,.research-dashboard .journey-title{font-size:12px}.journey-clock,.research-dashboard .journey-clock{font-size:16px}.journey-fare,.research-dashboard .journey-fare{font-size:14px}.journey-actions{max-width:88px}.journey-gap,.research-dashboard .journey-gap{margin-left:31px}}

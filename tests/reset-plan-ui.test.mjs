@@ -23,6 +23,6 @@ test('reset does not call Groq and interpretation can reuse last result',()=>{
 });
 test('reset stays empty through reload until traveler regenerates routes',()=>{
   assert.match(panel,/function visibleRoutes\(\) \{ return sessionCleared \? \[\]/);
-  assert.match(panel,/if \(!routes\.length && !sessionCleared\)/);
+  assert.match(panel,/if \(!view\.autoStart && !routes\.length && !sessionCleared\)/);
   assert.match(panel,/trip=next;routes=nextRoutes;sessionCleared=false/);
 });

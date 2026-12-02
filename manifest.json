@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Waypoint — Multimodal Travel Planner",
-  "version": "0.4.31",
+  "version": "0.4.37",
   "description": "Compare researched flight and rail itineraries with cost and destination-time optimization.",
   "minimum_chrome_version": "116",
   "permissions": [

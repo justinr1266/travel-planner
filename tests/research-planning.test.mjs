@@ -70,8 +70,8 @@ test('panel researches the full pool and uses a separate display cap and budget'
   assert.match(js,/function broadTasks\(\)\{return researchTasks\(visibleBaseRoutes\(\)\);\}/);
   assert.match(js,/function trainTasks\(\)\{return trainResearchTasks\(visibleBaseRoutes\(\)\);\}/);
   assert.match(js,/maxRoutes:RESEARCH_CANDIDATE_LIMIT/);
-  assert.match(js,/comparisons\.slice\(0,RECOMMENDATION_LIMIT\)/);
-  assert.match(js,/ranked\.slice\(0,RECOMMENDATION_LIMIT\)/);
+  assert.match(js,/comparisons\.slice\(0,comparisonLimit\(\)\)/);
+  assert.match(js,/const displayed=displayedComparisons\(ranked\)/);
   assert.match(js,/pendingResearchBatch\(automaticTrainResearchTasks\(trainTasks\(\)\)/);
   assert.match(html,/id="showAllRouteDetails"/);assert.match(html,/id="researchBudget"/);
 });
