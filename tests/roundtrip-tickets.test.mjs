@@ -98,7 +98,8 @@ test('UI saves one linked ticket instead of assigning quote to each leg',()=>{
   assert.match(html,/Save shared round-trip EUR total/);
   assert.match(js,/roundTripTickets=replaceTicketsForPair\(roundTripTickets,ticket\)/);
   assert.match(js,/delete offers\[outbound.key\];delete offers\[returning.key\]/);
-  assert.match(js,/tickets:roundTripTickets/);
+  assert.match(js,/compareBroadRoutes\(allRoutes,broadCache,offers,roundTripTickets,/);
+  assert.match(js,/matchingTicketsForRoute\(route,roundTripTickets\)/);
   assert.match(js,/roundTripTickets = saved.roundTripTickets/);
   assert.match(js,/Price as round trip €/);
   assert.match(js,/data-open-ticket-from-import/);

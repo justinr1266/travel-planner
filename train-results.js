@@ -3,6 +3,9 @@
 (() => {
   const allowed=new Set(['omio.com','www.omio.com','thetrainline.com','www.thetrainline.com']);
   if(!allowed.has(location.hostname))return;
+  // A full document navigation creates a different identity, even if Omio
+  // redirects both searches to the same generic results URL.
+  const documentId=globalThis.crypto?.randomUUID?.()||`${Date.now()}-${Math.random()}`;
   function visible(element){return Boolean(element && element.getClientRects().length);}
   function text(element){return String(element?.innerText||element?.textContent||'').trim().replace(/\s+/g,' ');}
   function field(card,name){return text(card.querySelector(`[data-e2e="${name}"]`));}
@@ -44,7 +47,10 @@
     // This is Omio's visible, currently selected date, not the original URL.
     // It usually reads e.g. "Mon, Jan 11" and omits the year.
     const departureDateText=text(document.querySelector('[data-e2e="buttonDepartureDateText"]'));
-    return {journeys,cards:[],cardSource:'omio_result_cards',departureDateText:departureDateText.slice(0,80)};
+    // Honor explicit loading state on a visible journey or its result container.
+    // This is supplemental evidence; Omio may not expose every loading state.
+    const pageBusy=elements.some(element=>Boolean(element.closest?.('[aria-busy="true"]')));
+    return {journeys,cards:[],cardSource:'omio_result_cards',pageBusy,departureDateText:departureDateText.slice(0,80)};
   }
   function readFallbackCards(){
     const selectors=['[data-testid*="journey"]','[data-testid*="Journey"]','[data-testid*="trip"]',
@@ -69,8 +75,9 @@
     return {cards:collected,cardSource:'text_fallback'};
   }
   chrome.runtime.onMessage.addListener((message,_sender,sendResponse)=>{
+    if(message?.type==='routewise:train-document-id'){sendResponse({ok:true,documentId});return;}
     if(message?.type!=='routewise:capture-train-results')return;
-    sendResponse({ok:true,sourceUrl:location.href,title:document.title,
+    sendResponse({ok:true,documentId,sourceUrl:location.href,title:document.title,
       readyState:document.readyState,
       ...(readOmioCards()||readFallbackCards()),capturedAt:new Date().toISOString()});
   });

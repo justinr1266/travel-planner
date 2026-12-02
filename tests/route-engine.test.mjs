@@ -85,3 +85,14 @@ test('Reject reversed or missing date ranges, incompatible nights, unknown locat
 test('Fixed return date must not be a date range',()=>{
   assert.throws(()=>generatePlannedRoutes({...base(),fixed_arrival:true,arrive_earliest:'2027-02-09'}),/single exact date/);
 });
+
+test('Best Value and unspecified goals use earliest outbound and latest return dates through hubs',()=>{
+  const p={...base(),alternate_stops:[],depart_earliest:'2027-01-11',depart_latest:'2027-01-13',arrive_latest:'2027-01-18'};
+  const connectionCandidates={outbound:['MAD'],inbound:['SVQ']};
+  for(const priority of ['balance','unspecified',undefined]) {
+    const routes=generatePlannedRoutes({...p,priority},{connectionCandidates});
+    assert.equal(routes.length,4);
+    assert.ok(routes.every(r=>r.objective==='balance' && r.primaryStay.possibleNights===7));
+    assert.deepEqual(routes[3].legs.map(l=>l.date),['2027-01-11','2027-01-11','2027-01-18','2027-01-18']);
+  }
+});

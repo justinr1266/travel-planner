@@ -64,7 +64,8 @@ test('Omio content script captures the selected departure field without opening 
   const node=value=>({innerText:value,textContent:value,getClientRects:()=>[{}]});
   const fields={price:'€19',departurePosition:'Barcelona Sants',arrivalPosition:'Madrid-Puerta de Atocha-Almudena Grandes',
     departureTime:'5:40 AM',arrivalTime:'8:57 AM',duration:'3h17m',numberOfChanges:'Direct'};
-  const card={getClientRects:()=>[{}],querySelector(selector){
+  let busy=false;
+  const card={getClientRects:()=>[{}],closest:selector=>busy&&selector==='[aria-busy="true"]'?{}:null,querySelector(selector){
     if(selector==='img[data-e2e="provider"]')return {getAttribute:()=> 'Renfe'};
     return node(fields[selector.match(/\[data-e2e="([^"]+)"\]/)?.[1]]||'');
   }};
@@ -78,6 +79,10 @@ test('Omio content script captures the selected departure field without opening 
   assert.equal(result.departureDateText,'Mon, Jan 11');
   assert.equal(result.journeys[0].priceText,'€19');
   assert.equal(automaticTrainSearchEvidence(result,task,{openedUrl})?.source,'dated_link_and_visible_day');
+  assert.equal(result.pageBusy,false);
+  busy=true;
+  callback({type:'routewise:capture-train-results'},null,value=>{result=value;});
+  assert.equal(result.pageBusy,true);
 });
 
 test('visible date is part of the stability fingerprint and triggers a settle retry',async()=>{

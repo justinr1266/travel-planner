@@ -1,4 +1,4 @@
-// Project the selected Omio alternative onto the itinerary, not the saved
+// Project the selected Omio journey onto the itinerary, not the saved
 // candidate. Changing/clearing the quote restores the original search route.
 import {legKey} from './core.mjs';
 import {fold} from './location-resolver.mjs';
@@ -15,20 +15,21 @@ function transfer(from,to,date,distance){
   return {...leg,key:legKey(leg)};
 }
 export function resolveRailAlternatives(route,cache={}){
-  let changed=false;
+  let changed=false,partial=false;
   const places={...route.places},legs=[];
   let following=null;
   for(const base of route.legs||[]){
     const original=following&&base.mode==='transfer'&&base.from===following.city?{...base,from:following.station.id,fromLabel:following.station.label,fromKind:'station',key:legKey({...base,from:following.station.id})}:base;
     following=null;
     const endpoints=original.researchEndpoints;
-    const quote=original.mode==='train'&&endpoints&&!original.resolvedOmioAlternative?indicativeTrainQuote(cache,original):null;
-    const match=quote?.cityFallback?fallbackJourneyMatch(quote,original):quote?.alternativeRoute?trainJourneyMatch(quote,original):null;
-    if(!match?.partial){legs.push(original);continue;}
+    const quote=original.mode==='train'&&endpoints&&!original.resolvedOmioAlternative&&!original.resolvedOmioCity?indicativeTrainQuote(cache,original):null;
+    const citySearch=endpoints?.from?.kind==='city'&&endpoints?.to?.kind==='city';
+    const match=quote?.cityFallback?fallbackJourneyMatch(quote,original):quote&&(quote.alternativeRoute||citySearch)?trainJourneyMatch(quote,original):null;
+    if(!match||(!match.partial&&!citySearch)){legs.push(original);continue;}
     const from=match.from.transferRequired||endpoints.from.kind==='city'?station(endpoints.from,match.from.label):endpoints.from;
     const to=match.to.transferRequired||endpoints.to.kind==='city'?station(endpoints.to,match.to.label):endpoints.to;
     const resolved={...original,from:from.id,to:to.id,fromKind:from.kind,toKind:to.kind,fromLabel:from.label,toLabel:to.label,
-      evidence:'omio_alternative',resolvedOmioAlternative:true,verifiedSchedule:false};
+      evidence:match.partial?'omio_alternative':'omio_city',...(match.partial?{resolvedOmioAlternative:true}:{resolvedOmioCity:true}),verifiedSchedule:false};
     // Keep the original research identity, but never reuse a checked fare or
     // manually entered time for a different selected service/terminal.
     resolved.key=[legKey(resolved),trainResearchKey(original),quote.operator,quote.departureClock,quote.arrivalClock].map(encodeURIComponent).join('|');
@@ -42,7 +43,7 @@ export function resolveRailAlternatives(route,cache={}){
     if(match.from.transferRequired){legs.push(transfer(endpoints.from,from,original.date,match.from.distanceKm));places[endpoints.from.id]=endpoints.from.label;}
     legs.push(resolved);
     if(match.to.transferRequired){legs.push(transfer(to,endpoints.to,original.date,match.to.distanceKm));places[endpoints.to.id]=endpoints.to.label;}
-    changed=true;
+    changed=true;partial||=match.partial;
   }
-  return changed?{...route,places,legs,details:'Omio nearby-station journey; separate airport transfer(s) required and not verified.'}:route;
+  return changed?{...route,places,legs,details:partial?'Omio nearby-station journey; separate airport transfer(s) required and not verified.':'Omio city search: selected station and fare are indicative; any airport transfers remain unverified.'}:route;
 }

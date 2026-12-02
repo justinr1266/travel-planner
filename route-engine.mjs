@@ -12,7 +12,7 @@ function itineraryDates(nodes,start,end,primary,goal) {
   const n=nodes.length-1,days=daysBetween(start,end);
   if(days<1)return null;
   const focus=nodes.indexOf(primary);
-  if(goal==='more_time_at_preferred' && focus>0 && focus<n)
+  if(['more_time_at_preferred','balance'].includes(goal) && focus>0 && focus<n)
     return Array.from({length:n},(_,i)=>i<focus?start:end);
   return Array.from({length:n},(_,i)=>addDays(start,n===1?0:Math.round(days*i/(n-1))));
 }
@@ -91,7 +91,7 @@ export function generatePlannedRoutes(plan,{maxRoutes=5,destinationCandidates=[]
       suggestions.push({code:found.code,name:found.city,outboundVia:[],inboundVia:[],source:'discovery'});
     }
   }
-  const goal=['lowest_cost','fastest','balance'].includes(plan.priority) ? plan.priority : 'more_time_at_preferred';
+  const goal=['lowest_cost','fastest','more_time_at_preferred','balance'].includes(plan.priority) ? plan.priority : 'balance';
   const departureDays=daysBetween(plan.depart_earliest,plan.depart_latest)+1;
   const routes=[],seen=new Set();
   for(const item of suggestions) {
@@ -99,7 +99,7 @@ export function generatePlannedRoutes(plan,{maxRoutes=5,destinationCandidates=[]
     const nodes=[origin,...item.outboundVia,item.code,...item.inboundVia,final];
     if(nodes.some((code,i)=>i>0 && code===nodes[i-1]))continue;
     const signature=nodes.join('|');if(seen.has(signature))continue;
-    const departure=goal==='more_time_at_preferred' ? plan.depart_earliest : addDays(plan.depart_earliest,routes.length%departureDays);
+    const departure=['more_time_at_preferred','balance'].includes(goal) ? plan.depart_earliest : addDays(plan.depart_earliest,routes.length%departureDays);
     const dates=itineraryDates(nodes,departure,plan.arrive_latest,item.code,goal);
     if(!dates)continue;
     const stay=potentialPrimaryStay(nodes,dates,item.code);
@@ -122,7 +122,7 @@ export function generatePlannedRoutes(plan,{maxRoutes=5,destinationCandidates=[]
         item.source==='traveler' ? 'Traveler-specified intermediate stop. Connections unverified.' :
         'Location-aware candidate only. Travel inventory and availability unverified.',
       legs,places:cities,primaryStay:stay,warnings,objective:goal,
-      arrivalRule:plan.fixed_arrival?'fixed':'by'
+      arrivalRule:plan.fixed_arrival?'fixed':'by',arrivalDeadline:plan.arrive_latest
     });
     seen.add(signature);
   }

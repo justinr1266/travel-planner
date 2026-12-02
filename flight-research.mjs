@@ -94,7 +94,7 @@ export function buildReviewedFlight(input,leg,{checkedAt=new Date().toISOString(
   const departureClock=validClock(input.departureClock,'Departure time');
   const arrivalClock=validClock(input.arrivalClock,'Arrival time');
   const arrivalDayOffset=Number(input.arrivalDayOffset??0);
-  if(!Number.isInteger(arrivalDayOffset)||arrivalDayOffset<0||arrivalDayOffset>2)throw new Error('Arrival day must be same day, next day, or two days later.');
+  if(input.arrivalDayOffset===''||!Number.isInteger(arrivalDayOffset)||arrivalDayOffset<0||arrivalDayOffset>2)throw new Error('Arrival day must be same day, next day, or two days later.');
   const departureTimezone=String(input.departureTimezone??'').trim();
   if(departureClock&&!departureTimezone&&mode==='timing')throw new Error('Enter the departure airport time zone for the timing check.');
   if(mode==='timing'&&!departureClock)throw new Error('Enter a departure time before saving timing.');

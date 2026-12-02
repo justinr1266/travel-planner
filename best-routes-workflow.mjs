@@ -15,5 +15,6 @@ export async function runBestRouteWorkflow({generateRoutes,getSearchCounts,impor
   if(!report)return {status:'research-failed',report:null};
   if(report.stopped)return {status:'stopped',report};
   if(report.failures?.length)return {status:'needs-review',report};
+  if(report.deferred)return {status:'budget-limited',report};
   return {status:'complete',report};
 }

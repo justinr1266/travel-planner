@@ -34,7 +34,7 @@ function leg(from,to,mode,date,extra={}){
   out.key=legKey(out);return out;
 }
 function signature(route){return route.legs.map(l=>l.key||legKey(l)).join('~');}
-function cityRoute(base,i,edge,records,{directAirport=false,viaFlight=null}={}){
+function cityRoute(base,i,edge,records,{viaFlight=null}={}){
   const byCode=records instanceof Map?records:new Map(records.map(r=>[r[0],r]));
   const a=byCode.get(edge.fromAirport),b=byCode.get(edge.toAirport);
   if(!a||!b)return null;
@@ -42,29 +42,25 @@ function cityRoute(base,i,edge,records,{directAirport=false,viaFlight=null}={}){
   if(!cityA||!cityB||cityA.id===cityB.id)return null;
   const current=base.legs[i],before=base.legs[i-1],after=viaFlight||base.legs[i+1];
   const airportA=airportEndpoint(a),airportB=airportEndpoint(b);
-  const startsFromAirport=before?.mode==='flight'&&before.to===edge.fromAirport&&before.date===current.date;
-  const endsAtAirport=after?.mode==='flight'&&after.from===edge.toAirport&&after.date===current.date;
-  if(directAirport&&!startsFromAirport&&!endsAtAirport)return null;
-  const from=directAirport&&startsFromAirport?airportA:cityA;
-  const to=directAirport&&endsAtAirport?airportB:cityB;
+  const from=cityA,to=cityB;
   // The city itinerary does not claim a station, transfer, or complete airport
   // journey. Transfers are separate and unpriced until actually researched.
   const segment=[];
   const transfer=(x,y,date)=>leg(x,y,'transfer',date,{evidence:'transfer_needed',verificationNote:'Actual station/local transfer and duration are unresolved; verify separately.'});
   if(before?.to===edge.fromAirport&&from.kind==='city')segment.push(transfer(airportA,cityA,before.date));
   segment.push(leg(from,to,'train',current.date,{evidence:'rail_search_pending',researchEndpoints:{from,to},
-    airportTargeted:directAirport, corridorEvidence:edge.kind,sourceName:edge.source||'',sourceUrl:edge.sourceUrl||''}));
+    corridorEvidence:edge.kind,sourceName:edge.source||'',sourceUrl:edge.sourceUrl||''}));
   if(after?.from===edge.toAirport&&to.kind==='city')segment.push(transfer(cityB,airportB,after.date));
   const legs=[...base.legs.slice(0,i),...segment,...(viaFlight?[viaFlight]:[]),...base.legs.slice(i+1)];
   const places={...base.places};for(const l of legs){if(l.fromLabel)places[l.from]=l.fromLabel;if(l.toLabel)places[l.to]=l.toLabel;}
-  return {...base,id:`hybrid-${base.id}-${i}-${edge.fromAirport}-${edge.toAirport}-${directAirport?'airport':'city'}`,
+  return {...base,id:`hybrid-${base.id}-${i}-${edge.fromAirport}-${edge.toAirport}-city`,
     name:`${base.name} · rail search ${from.label}–${to.label}`,
     details:'Unresearched rail possibility; Omio must identify the actual stations, times and fare.',legs,places,
-    networkEvidence:{kind:edge.kind,dateVerified:false,corridorDated:!!edge.dateVerified,airportTargeted:directAirport,
+    networkEvidence:{kind:edge.kind,dateVerified:false,corridorDated:!!edge.dateVerified,
       groundKey:`rail|${cityA.id}|${cityB.id}`,toAirport:edge.toAirport,
       source:edge.source||'Geographic screening',sourceUrl:edge.sourceUrl||'',attribution:edge.attribution||''},
     warnings:[...(base.warnings||[]),'Rail candidate is not a verified journey. Actual stations and times must be researched.',
-      'Any separate airport transfer remains unpriced and unverified. Airport-target searches can use an explicitly labeled nearby-station result only with a separate unresolved airport transfer.']};
+      'Any separate airport transfer remains unpriced and unverified; confirm the actual station and local transfer.']};
 }
 
 // Prioritize existing flight corridors, then GTFS-evidenced new hubs, then a
@@ -115,13 +111,13 @@ export function expandHybridGround(plan,flightRoutes,gtfsEdges=[],opts={}){
     for(const base of flightRoutes){
       for(let i=0;i<base.legs.length;i++){
         const l=base.legs[i];if(l.mode!=='flight'||l.from!==edge.fromAirport||l.to!==edge.toAirport)continue;
-        push(cityRoute(base,i,edge,byCode,{directAirport:true})||cityRoute(base,i,edge,byCode));
+        push(cityRoute(base,i,edge,byCode));
       }
       const first=base.legs[0];
       if(plan.max_connections===0||first?.mode!=='flight'||first.from!==plan.origin||first.to!==plan.preferred||edge.fromAirport!==plan.origin||[plan.origin,plan.preferred].includes(edge.toAirport))continue;
       const hub=byCode.get(edge.toAirport),vac=byCode.get(first.to);if(!hub||!vac)continue;
       const viaFlight=leg(airportEndpoint(hub),airportEndpoint(vac),'flight',first.date);
-      push(cityRoute(base,0,edge,byCode,{viaFlight,directAirport:true})||cityRoute(base,0,edge,byCode,{viaFlight}));
+      push(cityRoute(base,0,edge,byCode,{viaFlight}));
     }
     if(candidates.length>=70)break;
   }

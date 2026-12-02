@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
+import {flightReadiness} from '../flight-import-readiness.mjs';
 import {parseGoogleFlightsSearchResults,searchOptionMatchesLeg} from '../google-flights-search.mjs';
 
 // Execute the actual production DOM adapter with mocked card elements. It
@@ -81,7 +82,7 @@ test('attribute serialization escapes untrusted labels and no automatic fare sav
 });
 test('manifest scope and side-panel bridge are correctly configured',()=>{
   const manifest=JSON.parse(readFileSync(new URL('../manifest.json',import.meta.url),'utf8'));
-  assert.equal(manifest.version,'0.4.10');
+  assert.equal(manifest.version,JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version);
   assert.equal(manifest.content_scripts[0].matches[0],'https://www.google.com/travel/flights*');
   assert.equal(manifest.content_scripts[0].js[0],'flights-overlay.js');
   assert.equal(manifest.permissions.includes('scripting'),false);
@@ -107,4 +108,90 @@ test('explicit no-results Google Flights screen is recognized despite nearby air
   assert.equal(explicitNoMatchingFlights({querySelector:()=>null}),false);
   assert.equal(explicitNoMatchingFlights({querySelector:()=>({...main,querySelectorAll:selector=>selector==='h3'?[{textContent:'Try nearby airports'}]:[]})}),false);
   assert.equal(explicitNoMatchingFlights({querySelector:()=>({...main,querySelectorAll:selector=>selector==='h3'?[heading]:[] ,textContent:'No flights found? not sure'})}),false);
+});
+
+test('two-day arrival survives real overlay capture and raw HTML import',()=>{
+  const label='From 142 euros one way. 1 stop flight with Iberia and Binter Canarias. Leaves Barcelona Airport at 11:10 PM on Monday, January 11 and arrives at La Palma Airport at 10:05 AM on Wednesday, January 13. Total duration 35 hr 55 min. Select flight';
+  const {card}=fakeCard(label,{travel:'https://www.travelimpactmodel.org/lookup/flight?itinerary=BCN-MAD-IB-1234-20270111',codes:['BCN','SPC']});
+  const option=parseGoogleFlightsSearchResults(cardRecord(card).snapshot).options[0];
+  assert.equal(option.arrivalDayOffset,2);
+  assert.equal(option.duration,'35 hr 55 min');
+  const raw=`<li><div role="link" aria-label="${label}"></div><span>BCN</span><span>SPC</span></li>`;
+  assert.equal(parseGoogleFlightsSearchResults(raw).options[0].arrivalDayOffset,2);
+  const legacy=cardRecord(card).snapshot.replace(/data-routewise-arrival-date-label="[^"]*"/,'data-routewise-arrival-offset="1"');
+  assert.equal(parseGoogleFlightsSearchResults(legacy).options[0].arrivalDayOffset,2);
+});
+test('arrival date offsets support year and leap-day boundaries and do not invent unsupported dates',()=>{
+  const parse=(dep,arr,date)=>{
+    const label=`From 100 euros one way. 1 stop flight with Iberia. Leaves Barcelona Airport at 11:10 PM on ${dep} and arrives at La Palma Airport at 10:05 AM on ${arr}. Total duration 35 hr 55 min. Select flight`;
+    const {card}=fakeCard(label,{travel:`https://www.travelimpactmodel.org/lookup/flight?itinerary=BCN-MAD-IB-1234-${date}`,codes:['BCN','SPC']});
+    return parseGoogleFlightsSearchResults(cardRecord(card).snapshot).options[0].arrivalDayOffset;
+  };
+  assert.equal(parse('Thursday, December 31','Saturday, January 2','20261231'),2);
+  assert.equal(parse('Monday, February 28','Wednesday, March 1','20280228'),2);
+  assert.equal(parse('Monday, January 11','Thursday, January 14','20270111'),null);
+});
+
+test('flight readiness uses elapsed stable time rather than faster poll count',()=>{
+  const ready=flightReadiness();
+  const cards=[{price:82,snapshot:'flight A'}];
+  for(let now=0;now<750;now+=250)assert.equal(ready(cards,false,now),'waiting');
+  assert.equal(ready(cards,false,750),'priced');
+});
+test('new flight cards and changing prices restart the stabilization window',()=>{
+  const ready=flightReadiness();
+  const a={price:82,snapshot:'flight A 82'};
+  const b={price:95,snapshot:'flight B 95'};
+  assert.equal(ready([a],false,0),'waiting');
+  assert.equal(ready([a,b],false,1750),'waiting');
+  const changed=[{price:75,snapshot:'flight A 75'},b];
+  assert.equal(ready(changed,false,3500),'waiting');
+  assert.equal(ready(changed,false,3750),'waiting');
+  assert.equal(ready(changed,false,4000),'waiting');
+  assert.equal(ready(changed,false,4250),'priced');
+});
+test('transient no-options and unpriced results do not qualify as stable',()=>{
+  const ready=flightReadiness();
+  assert.equal(ready([],true,0),'waiting');
+  assert.equal(ready([],false,1500),'waiting');
+  assert.equal(ready([],true,1750),'waiting');
+  assert.equal(ready([],true,3250),'waiting');
+  assert.equal(ready([],true,3500),'empty');
+  const unpriced=[{price:null,snapshot:'loading'}];
+  assert.equal(ready(unpriced,false,3750),'waiting');
+  assert.equal(ready(unpriced,false,7000),'waiting');
+  assert.equal(ready([{price:82,snapshot:'flight A'}],false,7250),'waiting');
+});
+
+
+test('standard mode retains two-second observation and fast mode needs four samples',()=>{
+  const cards=[{price:82,snapshot:'flight A'}];
+  const standard=flightReadiness({standard:true});
+  for(let now=0;now<2000;now+=250)assert.equal(standard(cards,false,now),'waiting');
+  assert.equal(standard(cards,false,2000),'priced');
+  const fast=flightReadiness();
+  for(const now of [0,1000,2000])assert.equal(fast(cards,false,now),'waiting');
+  assert.equal(fast(cards,false,3000),'priced');
+});
+test('cosmetic accessibility prose and card ordering do not restart stable structured fields',()=>{
+  const ready=flightReadiness();
+  const card=(price,prose)=>({price,snapshot:`<li data-routewise-price="${price}"><div aria-label="${prose}"></div></li>`});
+  assert.equal(ready([card(82,'loading'),card(95,'other')],false,0),'waiting');
+  assert.equal(ready([card(95,'other'),card(82,'cheapest')],false,250),'waiting');
+  assert.equal(ready([card(82,'changed'),card(95,'other')],false,500),'waiting');
+  assert.equal(ready([card(95,'other'),card(82,'done')],false,750),'priced');
+  assert.equal(ready([card(95,'other'),card(81,'done')],false,1000),'waiting');
+});
+
+
+test('partially priced or unknown arrival cards retain the conservative window',()=>{
+  const options=[
+    [{price:82,snapshot:'flight A'},{price:null,snapshot:'loading'}],
+    [{price:82,snapshot:'<li data-routewise-arrival-offset="unknown"></li>'}]
+  ];
+  for(const cards of options){
+    const ready=flightReadiness();
+    for(let now=0;now<2000;now+=250)assert.equal(ready(cards,false,now),'waiting');
+    assert.equal(ready(cards,false,2000),'priced');
+  }
 });

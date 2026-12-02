@@ -3,38 +3,37 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>RouteWise</title>
+  <title>Waypoint</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="topbar">
-    <div class="wordmark"><span class="brand-mark">↗</span><span>RouteWise</span></div>
+    <div class="wordmark"><span class="brand-mark">↗</span><span>waypoint<span class="brand-dot">.</span></span></div><span class="brand-caption">Travel smarter</span>
   </header>
   <main>
     <section class="hero">
-      <p class="eyebrow">PLAN YOUR JOURNEY</p>
-      <h1>Plan the whole journey.</h1>
-      <p>Describe where you want to go, compare your route options, and research real flight prices.</p>
-      <p class="notice">Suggested routes are not confirmed schedules. Always check travel dates, connections and total prices before booking.</p>
+      <p class="eyebrow">YOUR TRIP, REIMAGINED</p>
+      <h1>Where to next?</h1>
+      <p>Find better ways to get there. Compare flights and trains, and spend more time where it matters.</p>
     </section>
 
     <nav class="step-nav" aria-label="Trip planning steps">
-      <a href="#tripSetup">1 · Trip</a>
-      <a href="#bagProfile">2 · Bag</a>
-      <a href="#routeResults">3 · Results</a>
-      <a href="#broadResearch">4 · Flight details</a>
+      <a href="#tripSetup">01 · Plan</a>
+      <a href="#researchStage">02 · Discover</a>
+      <a href="#routeResults">03 · Compare</a>
     </nav>
 
     <details class="card" id="tripSetup" open>
-      <summary><span>01 · Trip setup</span><span class="muted">Edit constraints</span></summary>
+      <summary><span>01 · Plan your trip</span><span class="muted">Trip setup</span></summary>
       <div class="card-content">
         <label for="request">Your travel idea</label>
         <textarea id="request" rows="5" placeholder="Start in Barcelona, visit La Palma, end in Madrid by Feb 10 2027; leave Feb 2–4; one overhead carry-on...">Barcelona to the Canary Islands, preferably La Palma, ending in Madrid. Leave Barcelona February 2–4, 2027, and arrive in Madrid by February 10, 2027. One overhead cabin bag.</textarea>
-        <button id="resetPlan" type="button" class="ghost">Start fresh · keep my trip description</button>
-        <p class="helper">Clears this planning view, not your saved baggage, fares, or search cache.</p>
-        <button class="primary full" id="interpret">Interpret my trip</button>
-        <p class="helper">Review the suggested trip details before applying them to your plan.</p>
-        <section id="parsedResult" class="parse-preview" hidden aria-live="polite"></section>
+        <button class="primary full" id="interpret">Interpret my trip →</button>
+        <p class="helper">Your request fills in the trip form below. Review or edit it before searching.</p>
+        <p id="planFeedback" class="helper" role="status" aria-live="polite"></p>
+        <div id="tripSnapshot" class="trip-snapshot" aria-label="Current trip"></div>
+        <section id="parsedWarnings" class="review-warnings" hidden aria-live="polite"></section>
+        <details class="manual-import-tools trip-constraints" id="tripConstraints"><summary>Review or edit trip details</summary><div class="manual-import-content">
         <div class="two-col">
           <div><label for="origin">Start</label><select id="origin"></select></div>
           <div><label for="destination">End</label><select id="destination"></select></div>
@@ -47,16 +46,24 @@
         <label for="preferred">Primary vacation destination (optional)</label><select id="preferred"></select>
         <label for="goal">Main planning goal</label>
         <select id="goal">
-          <option value="more_time_at_preferred">Maximize time at primary destination (default)</option>
+          <option value="balance" selected>Best Value — cost + destination time (default)</option>
+          <option value="more_time_at_preferred">Maximize time at primary destination</option>
           <option value="lowest_cost">Minimize transportation cost</option>
-          <option value="balance">Balance cost and convenience</option>
           <option value="fastest">Minimize total travel time</option>
         </select>
+        <div id="bestValueControls">
+          <label for="timeWeight">Best Value weights</label>
+          <input id="timeWeight" type="range" min="0" max="100" step="5" value="50" aria-describedby="bestValueWeights" />
+          <p id="bestValueWeights" class="helper" aria-live="polite">50% cost · 50% destination time</p>
+          <p class="helper">Changing weights reranks captured itineraries. Generate routes to apply a changed goal to dates.</p>
+        </div>
 
         <div class="two-col">
-          <div><label for="startDate">Departure date</label><input type="date" id="startDate" value="2027-02-02" /></div>
-          <div><label for="endDate">Final arrival date</label><input type="date" id="endDate" value="2027-02-10" /></div>
+          <div><label for="startDate" id="startDateLabel">Departure date</label><input type="date" id="startDate" value="2027-02-02" /><p id="departureWindowHint" class="helper" hidden></p></div>
+          <div><label for="endDate" id="endDateLabel">Arrive by</label><input type="date" id="endDate" value="2027-02-10" /></div>
         </div>
+        <section id="parsedResult" class="review-extras" hidden></section>
+        <details class="manual-import-tools"><summary>Advanced research settings</summary><div class="manual-import-content">
         <label for="connectionBuffer">Ground arrival → onward flight buffer</label>
         <select id="connectionBuffer">
           <option value="120">2 hours</option>
@@ -68,9 +75,45 @@
           <option value="by">Arrive no later than this date</option>
           <option value="fixed">Arrive exactly on this date</option>
         </select>
+        <label for="researchExecution">Research execution</label>
+        <select id="researchExecution">
+          <option value="parallel" selected>Parallel · one flight and one train search</option>
+          <option value="sequential">Sequential · one search at a time</option>
+        </select>
+        <label for="researchTabMode">Automatic research tabs</label>
+        <select id="researchTabMode">
+          <option value="background" selected>Background · stay on your current page</option>
+          <option value="train">Prioritize trains · Omio foreground</option>
+          <option value="flight">Prioritize flights · Google Flights foreground</option>
+          <option value="foreground">Foreground · Omio priority in parallel</option>
+        </select>
+        <p class="helper">Background keeps your current page. In parallel, foreground priority avoids competing for the active tab. The other provider can activate on its next search when priority work is finished. Manual search links still open normally.</p>
+        <label for="researchCaptureMode">Result capture speed</label>
+        <select id="researchCaptureMode">
+          <option value="fast" selected>Fast · shorter observation window</option>
+          <option value="standard">Standard · two-second observation window</option>
+        </select>
+        <p class="helper">Fast capture may miss late-arriving options. Use Standard to compare or retry.</p>
+        <label for="researchBudget">Automatic search budget (per provider, per batch)</label>
+        <select id="researchBudget">
+          <option value="12">Quick · 12 flight + 12 train searches</option>
+          <option value="24" selected>Standard · 24 flight + 24 train searches</option>
+          <option value="40">Extended · 40 flight + 40 train searches</option>
+        </select>
+        <p class="helper">Cached searches do not use the budget. For lowest-cost trips, the first pass may defer expensive alternatives after finding three complete indicative estimates. Continue research includes deferred searches.</p>
+        </div></details>
+        </div></details>
+        <button id="resetPlan" type="button" class="ghost reset-plan">Start fresh · keep my trip description</button>
+        <p class="helper">Keeps saved fares and research cache.</p>
+        <section id="researchStage" class="research-stage">
+        <p class="eyebrow">02 · DISCOVER</p>
         <button class="primary full" id="findBestRoutes" type="button">Find my best routes ↗</button>
+        <button id="continueResearch" type="button" class="secondary full" disabled>Continue research ↗</button>
+        <div id="researchMetrics" class="research-metrics" hidden aria-label="Successfully imported searches in current batch"><div><strong id="researchCandidates">0</strong><span>Candidates</span></div><div><strong id="researchFlights">0</strong><span>Flight searches</span></div><div><strong id="researchTrains">0</strong><span>Rail searches</span></div></div>
         <p id="workflowStatus" class="workflow-progress" role="status" aria-live="polite"></p>
-        <button id="workflowStop" type="button" class="ghost full" hidden>Stop after this flight search</button>
+        <button id="reviewTrainImport" type="button" class="secondary full" hidden>Review train results ↗</button>
+        <button id="workflowStop" type="button" class="ghost full" hidden>Stop after active searches</button>
+        <details class="manual-import-tools"><summary>Research decision log (current batch)</summary><pre id="researchDecisionLog" class="helper" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details>
         <details class="manual-import-tools">
           <summary>Advanced: generate routes without researching flights</summary>
           <div class="manual-import-content">
@@ -78,12 +121,12 @@
           </div>
         </details>
         <p id="generationStatus" class="helper" role="status" aria-live="polite"></p>
-        <p class="helper">Where schedules are available, RouteWise helps check train, bus and ferry connections. You can add travel times to check a connection yourself.</p>
+        </section>
       </div>
     </details>
 
     <details class="card" id="bagProfile">
-      <summary><span>02 · My baggage</span><span class="muted">Saved profile</span></summary>
+      <summary><span>Baggage settings</span><span class="muted">Saved profile</span></summary>
       <div class="card-content">
         <label for="bagName">Bag label</label><input id="bagName" value="Overhead backpack" />
         <div class="four-col">
@@ -100,33 +143,39 @@
     <section class="results-head" id="routeResults">
       <div>
         <p class="eyebrow">03 · COMPARE YOUR ROUTES</p>
-        <h2>Your route options</h2>
+        <h2>Your best routes</h2>
       </div>
       <span id="routeCount" class="count">0</span>
     </section>
-    <p class="helper">Estimated prices appear here as searches finish. Missing legs and unverified connections stay clearly marked.</p>
     <section class="card route-shortlist" aria-label="Estimated route comparisons">
       <div class="broad-title"><h3>Estimated trip costs</h3><span class="tag">Indicative</span></div>
+      <div id="resultBestValueControls" hidden>
+        <label for="resultTimeWeight">Find your ideal balance</label>
+        <div class="range-ends"><span>Lowest cost</span><span>Longest stay</span></div>
+        <input id="resultTimeWeight" type="range" min="0" max="100" step="5" value="50" aria-describedby="resultBestValueWeights" />
+        <p id="resultBestValueWeights" class="helper" aria-live="polite">50% cost · 50% destination time</p>
+      </div>
       <p id="broadSummary" class="helper"></p>
-      <div id="broadComparison"></div>
-      <p class="helper">These are search estimates, not bookable offers. Confirm dates, baggage, transfers and seller prices.</p>
+      <p id="resultFareNotice" class="helper" hidden></p>
     </section>
-    <p id="bufferSummary" class="buffer-summary" role="status"></p>
     <p id="priceSaveNotice" class="capture-notice" hidden role="status" aria-live="polite"></p>
-    <p id="pendingCaptureNotice" class="capture-notice" hidden>Flight results received. Click Import flight on the matching leg.</p>
-    <details class="route-details" id="routeDetails">
-      <summary>Detailed itineraries, connections and saved fares</summary>
-      <p class="helper">Review each leg, check connection times, or customize a route. Only traveler-verified fares are confirmed.</p>
+    <section class="route-details" id="routeDetails" aria-label="Recommended itineraries">
+      <label id="showAllRouteDetailsLabel" class="import-confirm" hidden><input id="showAllRouteDetails" type="checkbox" /> Show all available candidate itineraries</label>
       <div id="routes" class="routes"></div>
-    </details>
+    </section>
 
+    <details class="card" id="connectionDiagnostics">
+      <summary>Advanced · Connection details</summary>
+      <div class="card-content"><p id="bufferSummary" class="buffer-summary" role="status"></p></div>
+    </details>
     <details class="card broad-research" id="broadResearch">
-      <summary>04 · Flight search details and retries</summary>
+      <summary>Advanced · Flight searches and retries</summary>
       <div class="research-detail-content">
-      <p class="helper">The main Find my best routes button starts this research automatically. Use these controls to retry individual flights or inspect captured options. Estimates are not confirmed fares; ground legs may use a &euro;20 train placeholder.</p>
+      <p class="helper">The main Find my best routes button starts this research automatically. Use these controls to retry individual flights or inspect captured options. Estimates are not confirmed fares; unresearched ground legs remain unpriced.</p>
+      <p id="pendingCaptureNotice" class="capture-notice" hidden>Flight results received. Click Import flight on the matching leg.</p>
       <p id="broadStats" class="helper"></p>
-      <button id="broadImportAll" type="button" class="primary full">Import all missing flight searches ↗</button>
-      <button id="broadStopImport" type="button" class="ghost full" hidden>Stop after this search</button>
+      <button id="broadImportAll" type="button" class="primary full">Import next flight batch ↗</button>
+      <button id="broadStopImport" type="button" class="ghost full" hidden>Stop after active searches</button>
       <p id="broadBatchProgress" class="helper" role="status" aria-live="polite"></p>
       <details class="manual-import-tools">
         <summary>Search one flight at a time</summary>
@@ -166,7 +215,7 @@
     <section id="flightImport" class="card offer-editor" hidden>
       <div class="editor-title"><h2>Import a researched flight</h2><button id="closeFlightImport" class="ghost" type="button">Close</button></div>
       <p id="flightImportLeg" class="helper"></p>
-      <p class="helper">On Google Flights, use the RouteWise overlay to send a card or all results here. You can also paste a flight summary or use the right-click selection. Review all fields before saving.</p>
+      <p class="helper">On Google Flights, use the Waypoint overlay to send a card or all results here. You can also paste a flight summary or use the right-click selection. Review all fields before saving.</p>
       <label for="flightImportText">Selected or pasted flight details</label>
       <textarea id="flightImportText" rows="4" placeholder="Paste copied Google Flights search results, selected round-trip details, or one result card&#39;s HTML"></textarea>
       <div class="import-actions"><button type="button" id="useFlightCapture" class="secondary">Use browser capture</button>
@@ -184,7 +233,7 @@
           <div><label for="flightImportArrival">Arrival (local time, optional)</label><input id="flightImportArrival" type="time" /></div>
         </div>
         <label for="flightImportArrivalDayOffset">Arrival day (relative to departure)</label>
-        <select id="flightImportArrivalDayOffset"><option value="0">Same day</option><option value="1">Next day (+1)</option><option value="2">Two days later (+2)</option></select>
+        <select id="flightImportArrivalDayOffset"><option value="" disabled>Verify arrival day</option><option value="0" selected>Same day</option><option value="1">Next day (+1)</option><option value="2">Two days later (+2)</option></select>
         <label for="flightImportZone">Departure airport time zone (IANA; required for timing check, optional for fare)</label>
         <input id="flightImportZone" placeholder="Europe/Madrid" />
         <div class="two-col">
@@ -212,7 +261,7 @@
     <section id="ticketEditor" class="card offer-editor" hidden>
       <div class="editor-title"><h2>Save one round-trip ticket</h2><button id="closeTicketEditor" class="ghost" type="button">Close</button></div>
       <p id="ticketLegs" class="ticket-legs helper"></p>
-      <p class="helper">Enter the total price for both flights together. RouteWise counts this ticket once for each itinerary containing the same pair.</p>
+      <p class="helper">Enter the total price for both flights together. Waypoint counts this ticket once for each itinerary containing the same pair.</p>
       <div id="ticketQuoteArea" hidden>
         <label for="ticketQuoteChoice">Imported Google Flights round-trip quote (select a flight or seller)</label>
         <select id="ticketQuoteChoice"></select>

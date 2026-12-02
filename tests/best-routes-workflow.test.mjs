@@ -43,8 +43,10 @@ test('traveler panel has one primary discovery action, a progress label and adva
   assert.match(html,/id="workflowStop"/);
   assert.match(html,/id="workflowStatus"/);
   assert.match(html,/<details class="manual-import-tools">\s*<summary>Advanced: generate routes without researching flights/);
-  assert.ok(html.indexOf('id="broadComparison"') < html.indexOf('id="routes"'));
-  assert.match(js,/runBestRouteWorkflow\(/);
-  assert.match(js,/importFlights:\(\)=>importAllMissingFlights\(\{fromWorkflow:true\}\)/);
-  assert.match(js,/generateRoutes:generateCandidateRoutes/);
+  assert.ok(html.indexOf('id="resultBestValueControls"') < html.indexOf('id="routes"'));
+  assert.doesNotMatch(html,/id="broadComparison"/);
+  assert.match(js,/details class="route /);
+  assert.match(js,/runMultimodalResearchQueue\(/);
+  assert.match(js,/return task.mode==='flight'\?openAndImportResearch\(task,tabOptions\):openAndImportTrain\(task,tabOptions\)/);
+  assert.match(js,/if\(!await generateCandidateRoutes\(\)\)/);
 });

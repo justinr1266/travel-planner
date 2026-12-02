@@ -1,4 +1,4 @@
-// RouteWise Google Flights review overlay, v0.4.7.
+// Waypoint Google Flights review overlay, v0.4.7.
 // Reads only result cards rendered on the page after a user click. No requests,
 // no background browsing, no Google account/cookie access, no automatic saving.
 (() => {
@@ -6,7 +6,7 @@
   const MAX_CARDS = 60;
   const MAX_CAPTURE = 245000;
   const CAPTURE_MESSAGE = 'routewise:show-flight-overlay';
-  const AUTO_CAPTURE_MESSAGE = 'routewise:auto-import-flight-search';
+  const AUTO_CAPTURE_MESSAGE = 'routewise:flight-results-snapshot';
 
   function escapeAttribute(value) {
     return String(value ?? '').replace(/[&<>"']/g, char => ({
@@ -104,15 +104,13 @@
     const departureClock=normalizedTime(depart),arrivalClock=normalizedTime(arrive);
     if(!departureClock||!arrivalClock)return null;
     const arrivalLabel=label.match(/\band arrives at\s+.+?\s+at\s+.+?\bon\s+((?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+[A-Za-z]+\s+\d{1,2})/i)?.[1]||'';
-    const dayPart=value=>value.match(/([A-Za-z]+)\s+(\d{1,2})$/)?.slice(1).join('-').toLowerCase()||'';
-    const arrivalDayOffset=arrivalLabel&&dateLabel&&dayPart(arrivalLabel)!==dayPart(dateLabel)?1:0;
     // A normalized, intentionally small snapshot avoids transporting Google
     // page HTML, classes, cookies or account data into the extension.
     const snapshot=`<li data-routewise-from="${from}" data-routewise-to="${to}"`+
       (dateISO?` data-routewise-date="${dateISO}"`:'')+
       (dateLabel?` data-routewise-date-label="${escapeAttribute(dateLabel)}"`:'')+
       ` data-routewise-departure="${departureClock}" data-routewise-arrival="${arrivalClock}"`+
-      ` data-routewise-arrival-offset="${arrivalDayOffset}"`+
+      (arrivalLabel?` data-routewise-arrival-date-label="${escapeAttribute(arrivalLabel)}"`:' data-routewise-arrival-offset="unknown"')+
       ` data-routewise-carrier="${escapeAttribute(carrier)}" data-routewise-operator="${escapeAttribute(operating)}"`+
       ` data-routewise-stops="${stops}" data-routewise-duration="${escapeAttribute(duration)}"`+
       (price!==null?` data-routewise-price="${price}"`:'')+
@@ -227,7 +225,7 @@
     try {
       const payload = capturePayload(records,location.href);
       await chrome.storage.local.set({pendingFlightCapture:payload});
-      notify(`${payload.captureCount} flight ${payload.captureCount===1?'card':'cards'} sent to RouteWise. A labeled round-trip quote can prefill an open shared-ticket editor; otherwise choose Import flight on the matching leg to review it. No price has been saved.`);
+      notify(`${payload.captureCount} flight ${payload.captureCount===1?'card':'cards'} sent to Waypoint. A labeled round-trip quote can prefill an open shared-ticket editor; otherwise choose Import flight on the matching leg to review it. No price has been saved.`);
     } catch (error) { notify(`Could not import: ${error.message}`); }
   }
   function refresh() {
@@ -235,10 +233,10 @@
     removeMarkers();
     panel.replaceChildren();
     const header=el('div','rw-heading');
-    header.append(el('strong','',`RouteWise · ${cards.length} flight ${cards.length===1?'option':'options'}`));
-    const close=el('button','rw-close','×');close.type='button';close.setAttribute('aria-label','Close RouteWise flight overlay');
+    header.append(el('strong','',`Waypoint · ${cards.length} flight ${cards.length===1?'option':'options'}`));
+    const close=el('button','rw-close','×');close.type='button';close.setAttribute('aria-label','Close Waypoint flight overlay');
     close.addEventListener('click',()=>toggle(false));header.append(close);panel.append(header);
-    const intro=el('p','rw-explain','Choose one card, or send all loaded search results to RouteWise for review. No flights or fares are saved automatically.');
+    const intro=el('p','rw-explain','Choose one card, or send all loaded search results to Waypoint for review. No flights or fares are saved automatically.');
     panel.append(intro);
     const actions=el('div','rw-actions');
     const all=el('button','rw-primary',`Import all ${cards.length} cards`);all.type='button';all.disabled=!cards.length;
@@ -269,7 +267,7 @@
   function toggle(value=!open) {
     open=Boolean(value);
     panel.hidden=!open;
-    launch.textContent=open?'RouteWise · Hide':'RouteWise · Import flights';
+    launch.textContent=open?'Waypoint · Hide':'Waypoint · Import flights';
     if(open)refresh();else removeMarkers();
   }
   function mount() {
@@ -299,60 +297,34 @@
       .rw-empty{color:#58667a}.rw-marker{position:absolute;min-width:99px;max-width:105px;white-space:nowrap;background:#184e8c;color:#fff;border:2px solid #fff;border-radius:14px;padding:5px 6px;font:700 11px system-ui;box-shadow:0 1px 7px #0005;pointer-events:auto}
     `;
     shadow.append(style);
-    launch=el('button','rw-launch','RouteWise · Import flights');launch.type='button';
-    launch.setAttribute('aria-label','Open RouteWise Google Flights import overlay');
+    launch=el('button','rw-launch','Waypoint · Import flights');launch.type='button';
+    launch.setAttribute('aria-label','Open Waypoint Google Flights import overlay');
     launch.addEventListener('click',()=>toggle());
-    panel=el('section','rw-panel');panel.setAttribute('aria-label','RouteWise flight import options');panel.hidden=true;
+    panel=el('section','rw-panel');panel.setAttribute('aria-label','Waypoint flight import options');panel.hidden=true;
     shadow.append(launch,panel);
     document.documentElement.append(host);
     window.addEventListener('scroll',queuePositionMarkers,true);
     window.addEventListener('resize',queuePositionMarkers);
   }
-  // User-initiated only. Wait for Google's client-rendered cards to stop changing;
-  // preserve the manual import overlay when this times out or markup changes.
-  let autoCaptureInFlight = null;
-  async function autoImportLoadedCards(expectedUrl) {
+  // One synchronous snapshot per request. The visible extension panel owns
+  // the polling clock; inactive provider tabs no longer run a timer loop.
+  const documentId=globalThis.crypto?.randomUUID?.()||`${Date.now()}-${Math.random()}`;
+  function readFlightSnapshot(expectedUrl) {
     if (!sameOpenedSearch(location.href, expectedUrl)) {
       return {ok:false,retry:true,error:'Google Flights has not opened the expected one-way search yet.'};
     }
-    const deadline = Date.now() + 30000;
-    let lastSignature = '';
-    let stablePasses = 0;
-    let noResultsPasses = 0;
-    while (Date.now() < deadline) {
-      if (!sameOpenedSearch(location.href, expectedUrl)) {
-        return {ok:false,error:'Search URL changed. Use the manual overlay to review results.'};
-      }
-      const found = collectCards(document);
-      // Confirm the explicit no-options page persists across three polls.
-      // Nearby-airport suggestion prices are NEVER treated as matching fares.
-      noResultsPasses = !found.length && explicitNoMatchingFlights(document)
-        ? noResultsPasses + 1 : 0;
-      if (noResultsPasses >= 3) {
-        return {ok:true,unavailable:true,evidence:'explicit_no_matching_options',sourceUrl:location.href};
-      }
-      const signature = found.map(record => record.snapshot).join('\n');
-      const hasPricedFlight = found.some(record => Number.isFinite(record.price));
-      stablePasses = hasPricedFlight && signature === lastSignature ? stablePasses + 1 : 0;
-      if (stablePasses >= 3) {
-        const payload = capturePayload(found, location.href);
-        await chrome.storage.local.set({pendingFlightCapture: payload});
-        return {ok:true,count:payload.captureCount};
-      }
-      lastSignature = signature;
-      await new Promise(resolve => setTimeout(resolve, 800));
-    }
-    return {ok:false,error:'No stable priced flight cards appeared within 30 seconds. Use the manual overlay.'};
+    const found=collectCards(document);
+    return {ok:true,documentId,sourceUrl:location.href,
+      records:found.map(record=>({price:record.price,
+        snapshot:record.snapshot.match(/^<li\b[^>]*>/i)?.[0]||record.snapshot})),
+      explicitEmpty:!found.length&&explicitNoMatchingFlights(document),
+      capture:found.some(record=>Number.isFinite(record.price))?capturePayload(found,location.href):null};
   }
   chrome.runtime.onMessage.addListener((message,_,sendResponse)=>{
     if (message?.type === AUTO_CAPTURE_MESSAGE) {
-      if (!autoCaptureInFlight) {
-        autoCaptureInFlight = autoImportLoadedCards(message.expectedUrl)
-          .finally(() => {autoCaptureInFlight = null;});
-      }
-      autoCaptureInFlight.then(sendResponse,error =>
-        sendResponse({ok:false,error:String(error?.message || error)}));
-      return true;
+      try {sendResponse(readFlightSnapshot(message.expectedUrl));}
+      catch(error){sendResponse({ok:false,error:String(error?.message||error)});}
+      return;
     }
     if (message?.type !== CAPTURE_MESSAGE) return;
     mount();toggle(true);sendResponse({ok:true,count:cards.length});

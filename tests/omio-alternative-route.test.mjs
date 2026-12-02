@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
-import {parseTrainCapture,trainSearchUrl,trainResearchKey,automaticTrainSearchEvidence,indicativeTrainQuote,runAirportFirstTrainSearch} from '../train-research.mjs';
+import {parseTrainCapture,trainSearchUrl,trainResearchKey,automaticTrainSearchEvidence,indicativeTrainQuote,automaticTrainResearchTasks} from '../train-research.mjs';
 import {airportCityFallback} from '../train-endpoints.mjs';
 import {matchingTrainJourneys,trainResultFingerprint} from '../train-import-readiness.mjs';
 import {resolveRailAlternatives} from '../resolved-rail-routes.mjs';
@@ -108,10 +108,11 @@ test('dual airport fallback clears airport IDs and inserts both transfers',()=>{
   assert.deepEqual(out.legs.map(l=>l.mode),['transfer','train','transfer']);
   assert.equal(out.legs[0].from,'BCN');assert.equal(out.legs[2].to,'MAD');
 });
-test('airport-first orchestration retries only once and does not retry success, review, stop or city-only',async()=>{
-  for(const [result,stopped,expected] of [[{ok:true},false,1],[{ok:false},false,1],[{ok:false,retryCity:true},true,1],[{ok:false,retryCity:true},false,2]]){
-    const calls=[];await runAirportFirstTrainSearch(task,{attempt:async t=>{calls.push(t);return result;},shouldStop:()=>stopped});
-    assert.equal(calls.length,expected);if(expected===2)assert.equal(calls[1].fallbackFor,train);
-  }
-  const calls=[];await runAirportFirstTrainSearch(airportCityFallback(task),{attempt:async t=>{calls.push(t);return {ok:false,retryCity:true};}});assert.equal(calls.length,1);
+test('automatic research excludes legacy airport tasks but preserves explicit station and city tasks',()=>{
+  const city=airportCityFallback(task).leg;
+  const cityTask={leg:city,key:trainResearchKey(city)};
+  const exactTask={leg:{mode:'train',from:'Barcelona Sants',to:'Madrid Atocha',date}};
+  assert.deepEqual(automaticTrainResearchTasks([task,cityTask,exactTask]),[cityTask,exactTask]);
+  const fromAirport={...task,leg:{...train,researchEndpoints:{from:{...bcn,kind:'airport'},to:mad}}};
+  assert.deepEqual(automaticTrainResearchTasks([fromAirport]),[]);
 });

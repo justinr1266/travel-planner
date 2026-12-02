@@ -1,18 +1,18 @@
-// Clicking the toolbar action opens RouteWise beside the active browser tab.
+// Clicking the toolbar action opens Waypoint beside the active browser tab.
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
-  .catch((error) => console.error('RouteWise side panel:', error));
+  .catch((error) => console.error('Waypoint side panel:', error));
 
 // A right-click on *highlighted text* is the only page-capture mechanism.
 // No host access, background crawling, or DOM extraction is performed.
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({
     id:'routewise-selected-flight',
-    title:'Send selected flight details to RouteWise',
+    title:'Send selected flight details to Waypoint',
     contexts:['selection']
   });
   chrome.contextMenus.create({
     id:'routewise-developer-console',
-    title:'Open RouteWise Developer Console',
+    title:'Open Waypoint Developer Console',
     contexts:['action']
   });
 });

@@ -30,7 +30,7 @@ Date rules:
 - Date fields use YYYY-MM-DD. Null only if genuinely unknown; do not discard dates explicitly present in the text.
 - Fixed dates use earliest=latest and fixed=true. A deadline uses arrive_latest and fixed_arrival=false.
 
-Never invent baggage dimensions, schedules, prices, minimum nights, flight availability, or unmentioned priorities. 'Spend as much time as possible' at a named vacation spot means priority=more_time_at_preferred. Preserve required vs optional choices in hard_constraints and soft_preferences. Output the schema fields exactly.`;
+Never invent baggage dimensions, schedules, prices, minimum nights, flight availability, or unmentioned priorities. Use priority=unspecified when no objective is stated (the app defaults to Best Value). Requests balancing cheap transportation with time at a preferred destination use priority=balance. Explicitly maximizing destination time alone means priority=more_time_at_preferred. Preserve required vs optional choices in hard_constraints and soft_preferences. Output the schema fields exactly.`;
 
 export async function parseWithGroq(request, {apiKey=API_KEY,model=MODEL,fetchImpl=fetch,referenceDate=new Date().toISOString().slice(0,10)}={}) {
   if (!apiKey) throw new Error('Local server has no GROQ_API_KEY. Add your key to .env and restart the server.');

@@ -5,7 +5,8 @@ import {airportLandmass} from '../airport-landmass.mjs';
 import {distanceKm,geographicStatus,discoverRailPairs,expandHybridGround} from '../hybrid-ground.mjs';
 import {generatePlannedRoutes} from '../route-engine.mjs';
 import {trainResearchKey,trainSearchUrl,trainResearchTasks,parseTrainCapture,automaticTrainSearchEvidence,indicativeTrainQuote} from '../train-research.mjs';
-import {airportCityFallback} from '../train-endpoints.mjs';
+import {resolveRailAlternatives} from '../resolved-rail-routes.mjs';
+import {legKey} from '../core.mjs';
 import {matchingTrainJourneys} from '../train-import-readiness.mjs';
 import {connectionWindows} from '../connection-windows.mjs';
 import {estimateRoute} from '../broad-research.mjs';
@@ -15,12 +16,11 @@ const flights=generatePlannedRoutes(plan,{connectionCandidates:{outbound:[{code:
 const gtfs=[{mode:'train',fromAirport:'BCN',toAirport:'MAD',fromStop:{id:'sants',name:'Barcelona Sants'},toStop:{id:'atocha',name:'Madrid Atocha'},dateVerified:true,source:'Renfe'},
 {mode:'train',fromAirport:'BCN',toAirport:'ILD',fromStop:{id:'sants',name:'Barcelona Sants'},toStop:{id:'lleida',name:'Lleida-Pirineus'},source:'Renfe'}];
 const routes=expandHybridGround(plan,flights,gtfs);
-const directRoute=routes.find(r=>r.networkEvidence?.toAirport==='MAD'&&r.networkEvidence?.airportTargeted);
-const directTrain=directRoute.legs.find(l=>l.mode==='train');
-const train=airportCityFallback(directTrain).leg;
-const cityRoute={...directRoute,legs:[train,{mode:'transfer',from:train.to,to:'MAD',date:train.date},...directRoute.legs.slice(1)]};
-// Use an independent city-only test leg, not a fallback task with canonical airport identity.
-train.key='city-test';
+const cityRoute=routes.find(r=>r.networkEvidence?.toAirport==='MAD');
+const train=cityRoute.legs.find(l=>l.mode==='train');
+// Explicit legacy airport search fixture, never produced by the new generator.
+const mad={kind:'airport',id:'MAD',label:row('MAD')[3],city:'Madrid',country:'ES',searchName:'Madrid Barajas Airport, Spain',airportCode:'MAD'};
+const directTrain={...train,to:'MAD',toKind:'airport',toLabel:mad.label,researchEndpoints:{from:train.researchEndpoints.from,to:mad},airportTargeted:true};
 const journey=(to='Madrid Atocha',fare='€19',from='Barcelona Sants')=>({fromStation:from,toStation:to,departureText:'5:40 AM',arrivalText:'8:57 AM',priceText:fare,provider:'Renfe',durationText:'3h 17m',changesText:'Direct'});
 const capture=(journeys=[journey()])=>({sourceUrl:'https://www.omio.com/app/search-frontend/results/train',departureDateText:'Mon, Jan 11',cardSource:'omio_result_cards',journeys});
 
@@ -44,10 +44,9 @@ test('GTFS is positive corridor evidence even if landmass is unknown or differen
   const edge={mode:'train',fromAirport:'LHR',toAirport:'CDG',dateVerified:true};
   assert.ok(discoverRailPairs(p,f,[edge]).some(e=>e.fromAirport==='LHR'&&e.toAirport==='CDG'&&e.kind==='gtfs_corridor'));
 });
-test('airport-first generation uses one rail candidate, no fictitious origin transfer, and original final date',()=>{
+test('city-only generation uses one rail candidate, no fictitious origin transfer, and original final date',()=>{
   assert.equal(routes.filter(r=>r.networkEvidence?.toAirport==='MAD').length,1);
-  assert.deepEqual(directRoute.legs.map(l=>l.mode),['train','flight','flight']);
-  assert.equal(directTrain.fromKind,'city');assert.equal(directTrain.toKind,'airport');
+  assert.ok(routes.flatMap(r=>r.legs).filter(l=>l.mode==='train').every(l=>l.researchEndpoints.from.kind==='city'&&l.researchEndpoints.to.kind==='city'));
   assert.deepEqual(cityRoute.legs.map(l=>l.mode),['train','transfer','flight','flight']);
   assert.equal(train.fromKind,'city');assert.equal(train.toKind,'city');
   assert.equal(train.fromLabel,'Barcelona');assert.equal(train.toLabel,'Madrid');
@@ -63,7 +62,8 @@ test('country-qualified city searches deduplicate, exact station and airport cac
   assert.equal(url.searchParams.get('arrivalPosTerm'),'Madrid, Spain');
   assert.equal(url.searchParams.get('travelMode'),'TRAIN');
   assert.equal(url.searchParams.get('departureDate'),'2027-01-11');
-  assert.equal(trainResearchTasks([{legs:[train]},{legs:[{...train}]}])[0].routeCount,2);
+  const second={...train,researchEndpoints:{...train.researchEndpoints,to:{...train.researchEndpoints.to,airportCode:'OTHER'}}};
+  assert.equal(trainResearchTasks([{legs:[train]},{legs:[second]}])[0].routeCount,2);
   assert.notEqual(trainResearchKey(train),trainResearchKey(directTrain));
   assert.notEqual(trainResearchKey(train),trainResearchKey({...train,researchEndpoints:undefined,fromLabel:'Barcelona Sants',toLabel:'Madrid Atocha'}));
 });
@@ -122,4 +122,29 @@ test('MAD uses the browser-tested IATA Airport search term without changing its 
 });
 test('homepage cannot be used as proof of the requested city or airport search',()=>{
   assert.equal(automaticTrainSearchEvidence({...capture(),sourceUrl:'https://www.omio.com/'},train,{openedUrl:trainSearchUrl(train)}),null);
+});
+
+test('city quote projects actual stations and keeps the airport transfer separate',()=>{
+  const cache={[trainResearchKey(train)]:{quoteStatus:'indicative',selected:parseTrainCapture(capture(),train).options[0]}};
+  const out=resolveRailAlternatives(cityRoute,cache);
+  const [rail,transfer]=out.legs;
+  assert.equal(rail.fromLabel,'Barcelona Sants');assert.equal(rail.toLabel,'Madrid Atocha');
+  assert.equal(transfer.from,rail.to);assert.equal(transfer.to,'MAD');
+  assert.equal(transfer.verifiedSchedule,false);assert.equal(trainResearchKey(rail),trainResearchKey(train));
+  assert.notEqual(rail.key,train.key);assert.equal(resolveRailAlternatives(out,cache),out);
+  assert.equal(resolveRailAlternatives(cityRoute,{}),cityRoute);
+  assert.equal(connectionWindows(out)[0].status,'transfer_unverified');
+});
+test('a rail leg between two flights has separate transfers on both sides, even across dates',()=>{
+  const date='2027-01-11';
+  const legs=[{mode:'flight',from:'LHR',to:'BCN',date:'2027-01-10'},{mode:'flight',from:'BCN',to:'MAD',date},{mode:'flight',from:'MAD',to:'SPC',date}].map(l=>({...l,key:legKey(l)}));
+  const base={id:'dual-transfer',name:'Dual transfer',legs,places:{}};
+  const options=expandHybridGround({...plan,origin:'LHR'},[base],gtfs,{maxRoutes:10});
+  const rail=options.find(r=>r.legs.some(l=>l.mode==='train'&&l.fromLabel==='Barcelona'&&l.toLabel==='Madrid'));
+  assert.deepEqual(rail.legs.map(l=>l.mode),['flight','transfer','train','transfer','flight']);
+  assert.equal(rail.legs[1].from,'BCN');assert.equal(rail.legs[3].to,'MAD');
+  const trainLeg=rail.legs[2];
+  const cache={[trainResearchKey(trainLeg)]:{quoteStatus:'indicative',selected:parseTrainCapture(capture(),trainLeg).options[0]}};
+  const out=resolveRailAlternatives(rail,cache);
+  assert.equal(out.legs[1].to,out.legs[2].from);assert.equal(out.legs[3].from,out.legs[2].to);
 });

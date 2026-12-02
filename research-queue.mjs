@@ -1,7 +1,9 @@
+import {pendingResearchBatch} from './research-planning.mjs';
 // Sequential, user-initiated research queue. No Google Flights or Groq calls
 // occur here: the side panel supplies the existing single-flight importer.
 export async function runFlightImportQueue(tasks, {
   isCached,
+  maxSearches=null,
   importTask,
   onProgress = () => {},
   shouldStop = () => false,
@@ -11,16 +13,18 @@ export async function runFlightImportQueue(tasks, {
     throw new TypeError('Expected tasks, isCached, and importTask.');
   }
   const seen = new Set();
-  const pending = tasks.filter(task => {
+  const allPending = tasks.filter(task => {
     if (!task?.key || seen.has(task.key)) return false;
     seen.add(task.key);
     return !isCached(task);
   });
+  const pending=maxSearches===null?allPending:pendingResearchBatch(allPending,()=>false,maxSearches).tasks;
   const report = {total:pending.length, completed:0, imported:0, unavailable:0, skipped:0, failures:[], stopped:false};
   const publish = current => onProgress({
     total:report.total, completed:report.completed, imported:report.imported, unavailable:report.unavailable, skipped:report.skipped,
     failures:[...report.failures], stopped:report.stopped, current
   });
+  if(maxSearches!==null)report.deferred=allPending.length-pending.length;
   let reusableTabId = null;
   publish(null);
   for (const task of pending) {

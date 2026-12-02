@@ -5,21 +5,25 @@ import {matchingTicketsForRoute} from './roundtrip-tickets.mjs';
 import {connectionWindows} from './connection-windows.mjs';
 import {googleFlightsSearchUrl} from './search-links.mjs';
 import {validDatedTransitResult,routeTransferQuoteKey} from './google-ground-routes.mjs';
-import {indicativeTrainQuote} from './train-research.mjs';
+import {indicativeTrainQuote,trainResearchKey} from './train-research.mjs';
+import {trainJourneyMatch} from './train-endpoints.mjs';
+import {durationMinutes,localMinute,railArrivalOffset,optimizeJourneyLayers} from './schedule-optimizer.mjs';
 import {resolveRailAlternatives} from './resolved-rail-routes.mjs';
+import {rankItineraryComparisons,normalizeTimeWeight} from './itinerary-recommendations.mjs';
 
 // Deprecated: no universal train fare is applied.
 export const TRAIN_ESTIMATE_EUR=null;
-export const MAX_BROAD_OPTIONS=5;
+export const MAX_BROAD_OPTIONS=60;
 export const CACHE_STALE_HOURS=24;
+// Older card captures collapsed all different arrival dates into +1 day.
+// Refresh affected searches rather than guessing the missing calendar date.
+export function refreshLegacyFlightDates(cache){
+  return Object.fromEntries(Object.entries(cache||{}).filter(([,record])=>
+    record?.arrivalDateVersion===2||!record?.options?.some(o=>o.arrivalDayOffset===1||!Number.isInteger(o.arrivalDayOffset)||!o.duration)));
+}
 const ISO=/^\d{4}-\d{2}-\d{2}$/;
 const IATA=/^[A-Z]{3}$/;
 const DAY=86400000;
-function durationMinutes(text){
-  const hrs=Number(String(text||'').match(/(\d+)\s*hr/i)?.[1]||0);
-  const mins=Number(String(text||'').match(/(\d+)\s*min/i)?.[1]||0);
-  return hrs*60+mins||null;
-}
 
 export function researchKey(leg){
   if(leg?.mode!=='flight'||!IATA.test(leg.from||'')||!IATA.test(leg.to||'')||
@@ -78,20 +82,33 @@ export function captureBroadSearch(capture,task,{confirmOneWay=false,now=new Dat
   }
   if(!options.length)throw new Error('Matching flights did not contain usable EUR prices.');
   return {key:task.key,leg:{...task.leg},options,sourceUrl:String(capture.sourceUrl||'').slice(0,2048),
-    capturedAt:now,quoteStatus:'indicative',resultCount:matching.length};
+    capturedAt:now,quoteStatus:'indicative',arrivalDateVersion:2,resultCount:matching.length};
+}
+// Preserve the provider capture time, not the later parsing/persistence time.
+// The automated caller owns the save and must await it before acknowledging success.
+export async function saveOpenedFlightCapture(capture,task,cache,persist){
+  if(!captureFromOpenedOneWaySearch(capture,task))
+    throw new Error('Captured cards did not match this one-way search and date.');
+  if(typeof capture.capturedAt!=='string'||!Number.isFinite(Date.parse(capture.capturedAt)))
+    throw new Error('The capture is missing a valid capture timestamp.');
+  const record=captureBroadSearch(capture,task,{now:capture.capturedAt});
+  const previous=cache[task.key];
+  cache[task.key]=record;
+  try{await persist();}
+  catch(error){
+    if(cache[task.key]===record){
+      if(previous===undefined)delete cache[task.key];
+      else cache[task.key]=previous;
+    }
+    throw error;
+  }
+  return record;
 }
 export function researchAge(record,now=Date.now()){
   const age=now-Date.parse(record?.capturedAt||'');
   return !Number.isFinite(age)||age<0||age>CACHE_STALE_HOURS*3600000?'stale':'fresh';
 }
 function roundEur(amount){return Math.round(amount*100)/100;}
-function addDay(iso,offset){
-  const ms=Date.parse(iso+'T00:00:00Z');
-  return Number.isFinite(ms)?new Date(ms+offset*DAY).toISOString().slice(0,10):'';
-}
-function windowForLeg(route,legIndex,bufferMinutes,groundTimes){
-  return connectionWindows(route,{}, {bufferMinutes,groundTimes}).find(w=>w.flightLegIndex===legIndex)||null;
-}
 function acceptByGroundWindow(route,legIndex,option,window){
   if(!window)return {allowed:true,check:'not_needed'};
   if(!window.earliestDepartureLocal)return {allowed:true,check:'ground_arrival_missing'};
@@ -112,103 +129,240 @@ const FLIGHT_TRANSFER_MINUTES=120;
 function acceptByPreviousFlight(previous,leg,option){
   if(previous?.leg?.mode!=='flight'||previous.leg.to!==leg.from || !previous.option)
     return {allowed:true,check:'previous_flight_time_unverified'};
-  const arrived=addDay(previous.leg.date,previous.option.arrivalDayOffset||0);
-  const gap=(Date.parse(`${leg.date}T${option.departureClock}:00Z`)-
-    Date.parse(`${arrived}T${previous.option.arrivalClock}:00Z`))/60000;
-  if(!Number.isFinite(gap))return {allowed:true,check:'previous_flight_time_unverified'};
+  const arrival=arrivalMinute(previous);
+  const departure=localMinute(leg.date,option.departureClock);
+  const gap=arrival===null||departure===null?null:departure-arrival;
+  if(gap===null)return {allowed:true,check:'previous_flight_time_unverified'};
   // A multi-day stay between independent flights is not a connection.
   if(gap>=24*60)return {allowed:true,check:'separate_days'};
   if(gap<FLIGHT_TRANSFER_MINUTES)return {allowed:false,check:'short_flight_connection'};
   return {allowed:true,check:'flight_connection_meets_planning_buffer'};
 }
-export function estimateRoute(route,cache={},offers={},tickets={}, {bufferMinutes=180,groundTimes={},groundQuotes={},trainCache={}}={}){
-  route=resolveRailAlternatives(route,trainCache);
-  const ticketMatches=matchingTicketsForRoute(route,tickets);
+// Estimate compatible captured combinations for each route.
+// The station-to-airport buffer is a preliminary planning screen, never
+// evidence of actual local transit availability, duration or fare.
+function cityRail(leg){return leg?.mode==='train'&&leg.researchEndpoints?.from?.kind==='city'&&leg.researchEndpoints?.to?.kind==='city';}
+// Demo-only flat allowance for a generated local city/station-airport link.
+// Not provider data, and never persisted as a checked fare.
+export const ASSUMED_LOCAL_TRANSFER_EUR=10;
+function eligibleLocalTransfer(leg){
+  return leg?.mode==='transfer'&&leg.evidence==='transfer_needed'&&
+    ((leg.fromKind==='airport'&&['city','station'].includes(leg.toKind))||
+     (leg.toKind==='airport'&&['city','station'].includes(leg.fromKind)))&&
+    (!Number.isFinite(leg.omioDistanceKm)||leg.omioDistanceKm<=30);
+}
+function transferPrice(leg,offer,quote,assumeLocalTransfers){
+  if(offer&&Number.isFinite(offer.fare))return {kind:'verified',costEur:offer.fare+(offer.bagFee||0)+(offer.transferCost||0),option:null};
+  if(validDatedTransitResult(leg,quote))return {kind:'google_transit_estimate',costEur:quote.fare.amount,option:null};
+  if(assumeLocalTransfers&&eligibleLocalTransfer(leg))return {kind:'assumed_transfer_estimate',costEur:ASSUMED_LOCAL_TRANSFER_EUR,option:null};
+  return {kind:'missing',costEur:null,option:null};
+}
+function connectionCheck(previous,node,route,bufferMinutes,windows,assumeLocalTransfers){
+  if(!previous)return {conflict:false,unchecked:false};
+  const a=previous.leg,b=node.leg;
+  const between=route.legs.slice(previous.index+1,node.index);
+  const transfer=between.length>0&&between.every(l=>l.mode==='transfer');
+  const connectedTransfer=transfer&&between[0].from===route.legs[previous.index].to&&between.at(-1).to===route.legs[node.index].from&&between.every((l,i)=>i===0||between[i-1].to===l.from);
+  const nearDays=Date.parse(b.date+'T00:00:00Z')-Date.parse(a.date+'T00:00:00Z')<=2*DAY;
+  if(a.mode==='flight'&&b.mode==='flight'&&a.to===b.from&&nearDays){
+    if(!node.option)return {conflict:false,unchecked:true};
+    const result=acceptByPreviousFlight(previous,b,node.option);
+    return {conflict:!result.allowed,unchecked:result.check==='previous_flight_time_unverified'};
+  }
+  const railToAir=cityRail(a)&&b.mode==='flight'&&a.researchEndpoints.to.airportCode===b.from&&connectedTransfer;
+  const airToRail=a.mode==='flight'&&cityRail(b)&&b.researchEndpoints.from.airportCode===a.to&&connectedTransfer;
+  if(railToAir||airToRail){
+    // Endpoints have the same local city/airport clock, so no cross-zone
+    // comparison is needed. Unknown arrival dates/times are not guessed.
+    const offset=railToAir?railArrivalOffset(previous.option):previous.option?.arrivalDayOffset;
+    const arrival=offset==null?null:localMinute(a.date,previous.option?.arrivalClock,offset);
+    const departure=localMinute(b.date,node.option?.departureClock);
+    const gap=arrival===null||departure===null?null:departure-arrival;
+    const conflict=gap!==null&&gap<(railToAir?bufferMinutes:120);
+    // A passed planning buffer is comparable for demo ranking, but is still
+    // an unchecked transfer. Do not relax the existing timing requirement.
+    const provisional=assumeLocalTransfers&&between.length===1&&eligibleLocalTransfer(between[0])&&gap!==null&&!conflict;
+    return {conflict,unchecked:true,unknownTiming:gap===null,provisionalTransfer:provisional};
+  }
+  if(['train','bus','ferry'].includes(a.mode)&&b.mode==='flight'){
+    const window=windows.get(node.index);
+    const result=node.option?acceptByGroundWindow(route,node.index,node.option,window):{allowed:true,check:'ground_arrival_missing'};
+    return {conflict:!result.allowed,unchecked:!['meets_buffer','not_needed'].includes(result.check)};
+  }
+  // Same-station train connections can be screened without an airport buffer.
+  if(a.mode==='train'&&b.mode==='train'&&a.to===b.from&&!transfer){
+    const offset=railArrivalOffset(previous.option);
+    const arrival=offset===null?null:localMinute(a.date,previous.option?.arrivalClock,offset);
+    const departure=localMinute(b.date,node.option?.departureClock);
+    return {conflict:arrival!==null&&departure!==null&&departure-arrival<30,unchecked:true,unknownTiming:arrival===null||departure===null};
+  }
+  if(transfer||a.mode==='flight'&&b.mode==='train'&&nearDays)return {conflict:false,unchecked:true};
+  return {conflict:false,unchecked:false};
+}
+function arrivalMinute(node){
+  const o=node.option;
+  const offset=node.leg.mode==='train'?railArrivalOffset(o):o?.arrivalDayOffset;
+  return Number.isInteger(offset)&&offset>=0?localMinute(node.leg.date,o?.arrivalClock,offset):null;
+}
+function deadlineCheck(node,date,rule,hasTrailingTransfer){
+  if(!ISO.test(date||''))return null;
+  const minute=arrivalMinute(node);
+  const arrivalDate=minute===null?null:new Date(minute*60000).toISOString().slice(0,10);
+  const conflict=arrivalDate&&(arrivalDate>date||rule==='fixed'&&!hasTrailingTransfer&&arrivalDate<date);
+  return {date,rule,arrivalDate,status:conflict?'conflict':!arrivalDate||hasTrailingTransfer?'unknown':'meets'};
+}
+function estimateAlternatives(candidate,cache={},offers={},tickets={}, {bufferMinutes=180,groundTimes={},groundQuotes={},trainCache={},goal='lowest_cost',timeWeight=50,arrivalDeadline=null,arrivalRule=null,assumeLocalTransfers=false}={}){
+  const route=resolveRailAlternatives(candidate,trainCache);
   const ticketByLeg=new Map();
-  for(const match of ticketMatches){
+  for(const match of matchingTicketsForRoute(route,tickets)){
     ticketByLeg.set(match.outboundIndex,{ticket:match.ticket,charge:true});
     ticketByLeg.set(match.returnIndex,{ticket:match.ticket,charge:false});
   }
-  let total=0,missing=0,estimatedCount=0,verifiedCount=0,trainCount=0;
-  let conflicts=0,uncheckedConnections=0,observedDurationMinutes=0,unknownDurations=0;
-  const selected=[];
-  route.legs.forEach((leg,index)=>{
+  const baseTrains=(candidate.legs||[]).filter(l=>l.mode==='train');
+  const trainKeys=baseTrains.map(trainResearchKey);
+  const layers=[];let trainIndex=0;
+  for(const [index,leg] of route.legs.entries()){
+    if(leg.mode==='transfer')continue;
+    const node=(kind,costEur,option=null,extra={})=>({leg,index,kind,costEur,option,...extra});
+    const shared=ticketByLeg.get(index),offer=offers?.[leg.key];
+    const base=leg.mode==='train'?baseTrains[trainIndex++]:null;
+    if(shared){layers.push([node('verified_roundtrip',shared.charge?shared.ticket.totalEur:0,null,{ticketId:shared.ticket.id,charge:shared.charge})]);continue;}
+    if(offer&&Number.isFinite(offer.fare)){layers.push([node('verified',offer.fare+(offer.bagFee||0)+(offer.transferCost||0))]);continue;}
+    if(leg.mode==='flight'){
+      const record=cache[researchKey(leg)];
+      const options=(record?.options||[]).filter(o=>Number.isFinite(o.estimatedEur)&&o.estimatedEur>=0);
+      layers.push(options.length?options.map(o=>node('flight_estimate',o.estimatedEur,o,{cacheAge:researchAge(record)})):[node('missing',null)]);continue;
+    }
     if(leg.mode==='train'){
-      trainCount++;
-      if(leg.researchEndpoints){
-        let prev=index-1;while(prev>=0&&route.legs[prev].mode==='transfer')prev--;
-        if(route.legs[prev]?.mode==='flight'&&route.legs[prev].date===leg.date)uncheckedConnections++;
+      const key=trainResearchKey(leg),record=trainCache[key],quote=indicativeTrainQuote(trainCache,leg);
+      if(!quote){layers.push([node('missing',null)]);continue;}
+      const make=(q,projected=leg,raw=null)=>({...node('train_estimate',q.fareEur,q,{cacheAge:researchAge(record),railChoice:raw,railKey:key}),leg:projected});
+      let nodes=[make(quote)];
+      // Keep explicitly selected/manual trains and legacy airport projections
+      // fixed. Only automatically researched city pairs may switch stations.
+      if(cityRail(base)&&!base.resolvedOmioCity&&!base.resolvedOmioAlternative&&record.searchEvidence&&!record.manualSelection&&trainKeys.filter(k=>k===key).length===1){
+        const alternatives=[];
+        const uniqueOptions=[...new Map([record.selected,...(record.options||[])].filter(Boolean).map(o=>[JSON.stringify(o),o])).values()];
+        for(const raw of uniqueOptions){
+          if(!raw||!Number.isFinite(raw.fareEur)||raw.fareEur<=0||!trainJourneyMatch(raw,base))continue;
+          const override={...trainCache,[key]:{...record,selected:raw}};
+          const variant=resolveRailAlternatives(candidate,override);
+          const projected=variant.legs.filter(l=>l.mode==='train').find(l=>trainResearchKey(l)===key);
+          if(!projected)continue;
+          const q=indicativeTrainQuote(override,projected);
+          if(!q)continue;
+          const at=variant.legs.indexOf(projected);
+          const related=[projected,variant.legs[at-1],variant.legs[at+1]].filter(l=>l&&(l===projected||l.mode==='transfer'));
+          const pinned=related.some(l=>offers[l.key]||groundTimes[l.key]||groundQuotes[routeTransferQuoteKey(variant,l)]);
+          const checked=offers[projected.key];
+          const entry=make(q,projected,raw);
+          // Account for recorded local fares when alternative station choices
+          // change them. Attribute a transfer to the preceding train if there
+          // is one, otherwise to the following train; never charge it twice.
+          const transfers=related.filter(l=>l.mode==='transfer'&&(l!==variant.legs[at-1]||variant.legs[at-2]?.mode!=='train'));
+          entry.extraCost=0;entry.extraMissing=0;
+          for(const local of transfers){
+            const saved=offers[local.key],localQuote=groundQuotes[routeTransferQuoteKey(variant,local)];
+            const price=transferPrice(local,saved,localQuote,assumeLocalTransfers);
+            if(price.costEur===null)entry.extraMissing++;
+            else entry.extraCost+=price.costEur;
+          }
+          alternatives.push({...entry,pinned,...(checked&&Number.isFinite(checked.fare)?{kind:'verified',costEur:checked.fare+(checked.bagFee||0)+(checked.transferCost||0),option:null}: {})});
+        }
+        if(alternatives.length)nodes=alternatives.some(n=>n.pinned)?alternatives.filter(n=>n.pinned):alternatives;
+      }
+      layers.push(nodes);continue;
+    }
+    layers.push([node('missing',null)]);
+  }
+  const windows=new Map(connectionWindows(route,{}, {bufferMinutes,groundTimes}).map(w=>[w.flightLegIndex,w]));
+  const destination=route.primaryStay?.destination;
+  const arrivalIndex=destination?route.legs.findIndex(l=>l.to===destination):-1;
+  const departureIndex=arrivalIndex<0?-1:route.legs.findIndex((l,i)=>i>arrivalIndex&&l.from===destination);
+  const preferenceAware=(goal==='more_time_at_preferred'||goal==='balance'&&normalizeTimeWeight(timeWeight)>0)&&
+    arrivalIndex>=0&&departureIndex>=0&&route.legs[arrivalIndex].mode!=='transfer'&&route.legs[departureIndex].mode!=='transfer';
+  const stayContribution=preferenceAware?node=>{
+    if(node.index===arrivalIndex){const a=arrivalMinute(node);return a===null?null:-a;}
+    if(node.index===departureIndex)return localMinute(node.leg.date,node.option?.departureClock);
+    return 0;
+  }:null;
+  const finalIndex=layers.at(-1)?.[0]?.index;
+  const deadlineDate=arrivalDeadline||candidate.arrivalDeadline||(candidate.arrivalRule?candidate.legs.at(-1)?.date:null);
+  const rule=arrivalRule||candidate.arrivalRule||'by';
+  const search=optimizeJourneyLayers(layers,(prev,next)=>{
+    const assessment=connectionCheck(prev,next,route,bufferMinutes,windows,assumeLocalTransfers);
+    if(next.index!==finalIndex)return assessment;
+    const deadline=deadlineCheck(next,deadlineDate,rule,finalIndex!==route.legs.length-1);
+    return deadline?{...assessment,deadline,conflict:assessment.conflict||deadline.status==='conflict',unchecked:assessment.unchecked||deadline.status==='unknown',provisionalTransfer:assessment.provisionalTransfer&&deadline.status==='meets'}:assessment;
+  },{stayContribution});
+  const materialize=optimized=>{
+    const pickedCache={...trainCache};
+    for(const item of optimized.path)if(item.railChoice)pickedCache[item.railKey]={...trainCache[item.railKey],selected:item.railChoice};
+    const finalRoute=resolveRailAlternatives(candidate,pickedCache);
+    let total=0,missing=0,estimatedCount=0,verifiedCount=0,trainCount=0,observedDurationMinutes=0,unknownDurations=0;
+    let pathIndex=0;
+    const selected=finalRoute.legs.map(leg=>{
+      let item;
+      if(leg.mode==='transfer'){
+        const offer=offers?.[leg.key],quote=groundQuotes[routeTransferQuoteKey(finalRoute,leg)];
+        item=transferPrice(leg,offer,quote,assumeLocalTransfers);
+      }else item=optimized.path[pathIndex++]||{kind:'missing',costEur:null,option:null};
+      if(leg.mode==='train')trainCount++;
+      if(item.costEur===null)missing++;else{
+        total+=item.costEur;
+        if(item.kind==='verified'||item.kind==='verified_roundtrip'&&item.charge)verifiedCount++;
+        else if(item.kind.endsWith('_estimate'))estimatedCount++;
+      }
+      if(leg.mode==='flight'){const minutes=durationMinutes(item.option?.duration);if(minutes!==null)observedDurationMinutes+=minutes;else unknownDurations++;}
+      const {railChoice,railKey,pinned,index,charge,extraCost,extraMissing,...display}=item;
+      return {...display,leg};
+    });
+    // Use the same selected arrival and departure for both ranking and the
+    // detailed stay display. Do not substitute a later visit for an unpriced leg.
+    let destinationHours=null,destinationStay=null;
+    if(finalRoute.primaryStay?.destination){
+      const dest=finalRoute.primaryStay.destination;
+      const arrivalIndex=selected.findIndex(s=>s.leg.to===dest);
+      const arrival=selected[arrivalIndex];
+      const leaving=arrivalIndex<0?null:selected.slice(arrivalIndex+1).find(s=>s.leg.from===dest);
+      if(arrival?.option?.arrivalClock&&leaving?.option?.departureClock){
+        const a=arrivalMinute(arrival);
+        const b=localMinute(leaving.leg.date,leaving.option.departureClock);
+        if(a!==null&&b!==null&&b>=a){
+          destinationHours=Math.round((b-a)/6)/10;
+          const arrivalDate=new Date(a*60000).toISOString().slice(0,10);
+          const departureDate=new Date(b*60000).toISOString().slice(0,10);
+          destinationStay={arrivalDate,departureDate,arrivalClock:arrival.option.arrivalClock,
+            departureClock:leaving.option.departureClock,nights:Math.floor(b/1440)-Math.floor(a/1440),minutes:b-a};
+        }
       }
     }
-    const shared=ticketByLeg.get(index);
-    const offer=offers?.[leg.key];
-    const window=leg.mode==='flight'?windowForLeg(route,index,bufferMinutes,groundTimes):null;
-    const options=leg.mode==='flight'?cache[researchKey(leg)]?.options||[]:[];
-    const previous=index?selected[index-1]:null;
-    const previousIsConnectingFlight=previous?.leg.mode==='flight' && previous.leg.to===leg.from &&
-      Date.parse(leg.date+'T00:00:00Z')-Date.parse(previous.leg.date+'T00:00:00Z')<=2*DAY;
-    const accepted=options.map(option=>{
-      const groundCheck=acceptByGroundWindow(route,index,option,window);
-      const flightCheck=previousIsConnectingFlight?acceptByPreviousFlight(previous,leg,option):{allowed:true,check:'not_needed'};
-      return {...option,...groundCheck,flightConnectionCheck:flightCheck.check,allowed:groundCheck.allowed&&flightCheck.allowed};
-    }).filter(option=>option.allowed);
-    // Cost optimization initially picks the cheapest FEASIBLE captured option.
-    // Never infer a timestamp for a verified ticket from a different search card.
-    accepted.sort((a,b)=>a.estimatedEur-b.estimatedEur || a.departureClock.localeCompare(b.departureClock));
-    const choice=accepted[0]||null;
-    if((window?.earliestDepartureLocal||previousIsConnectingFlight) && options.length && !accepted.length)conflicts++;
-    if(previousIsConnectingFlight && (!previous?.option||(!accepted.length && !options.length)))uncheckedConnections++;
-    if(window && (!choice||!['meets_buffer','not_needed'].includes(choice.check)))uncheckedConnections++;
-    if(leg.mode==='flight'&&choice){
-      const minutes=durationMinutes(choice.duration);
-      if(minutes!==null)observedDurationMinutes+=minutes;else unknownDurations++;
-    }
-    if(shared){
-      if(shared.charge){total+=shared.ticket.totalEur;verifiedCount++;}
-      selected.push({leg,kind:'verified_roundtrip',costEur:shared.charge?shared.ticket.totalEur:0,option:null,ticketId:shared.ticket.id});
-    }else if(offer && Number.isFinite(offer.fare)){
-      const amount=offer.fare+(offer.bagFee||0)+(offer.transferCost||0);
-      total+=amount;verifiedCount++;
-      selected.push({leg,kind:'verified',costEur:amount,option:null});
-    }else if(leg.mode==='train' && indicativeTrainQuote(trainCache,leg)){
-      const quote=indicativeTrainQuote(trainCache,leg);
-      total+=quote.fareEur;estimatedCount++;
-      selected.push({leg,kind:'train_estimate',costEur:quote.fareEur,
-        option:{departureClock:quote.departureClock,arrivalClock:quote.arrivalClock,fromStation:quote.fromStation,toStation:quote.toStation,operator:quote.operator},
-        cacheAge:researchAge({capturedAt:quote.capturedAt})});
-    }else if(leg.mode==='transfer' && validDatedTransitResult(leg,groundQuotes[routeTransferQuoteKey(route,leg)])){
-      const amount=groundQuotes[routeTransferQuoteKey(route,leg)].fare.amount;
-      total+=amount;estimatedCount++;
-      selected.push({leg,kind:'google_transit_estimate',costEur:amount,option:null});
-    }else if(choice){
-      total+=choice.estimatedEur;estimatedCount++;
-      selected.push({leg,kind:'flight_estimate',costEur:choice.estimatedEur,option:choice,cacheAge:researchAge(cache[researchKey(leg)])});
-    }else {
-      missing++;
-      selected.push({leg,kind:options.length&&window?'connection_conflict':'missing',costEur:null,option:null});
-    }
-  });
-  // Approximate usable time at the primary destination only if both dates and
-  // an arrival and later departure are known at the SAME airport. No guesses
-  // about transfers or cross-zone flight durations.
-  let destinationHours=null;
-  if(route.primaryStay?.destination){
-    const dest=route.primaryStay.destination;
-    const arrival=selected.find(s=>s.leg.to===dest && s.option?.arrivalClock);
-    const leaving=selected.find(s=>s.leg.from===dest && s.option?.departureClock &&
-      s.leg.date>=arrival?.leg.date);
-    if(arrival && leaving){
-      const a=Date.parse(addDay(arrival.leg.date,arrival.option.arrivalDayOffset)+'T'+arrival.option.arrivalClock+':00Z');
-      const b=Date.parse(leaving.leg.date+'T'+leaving.option.departureClock+':00Z');
-      if(Number.isFinite(a)&&Number.isFinite(b)&&b>=a)destinationHours=Math.round((b-a)/360000)/10;
-    }
-  }
-  return {routeId:route.id,total:missing?null:roundEur(total),known:roundEur(total),missing,
-    trainCount,estimatedCount,verifiedCount,conflicts,uncheckedConnections,destinationHours,observedDurationMinutes,unknownDurations,selected,
-    complete:missing===0 && conflicts===0};
+    return {route:finalRoute,routeId:finalRoute.id,total:missing?null:roundEur(total),known:roundEur(total),missing,
+      trainCount,estimatedCount,verifiedCount,conflicts:optimized.conflicts,uncheckedConnections:optimized.unchecked,provisionalTransferChecks:optimized.provisionalTransferChecks||0,destinationHours,destinationStay,observedDurationMinutes,unknownDurations,selected,
+      optimization:{...search.stats,finalistCount:search.frontier.length},deadline:optimized.deadline,complete:missing===0&&optimized.conflicts===0};
+  };
+  return (search.frontier.length?search.frontier:[search]).map(materialize);
+}
+export function estimateRoute(candidate,cache={},offers={},tickets={},opts={}){
+  const rows=estimateAlternatives(candidate,cache,offers,tickets,opts);
+  return rankItineraryComparisons(rows,opts.goal||'lowest_cost',{timeWeight:opts.timeWeight})[0];
 }
 export function compareBroadRoutes(routes,cache={},offers={},tickets={},opts={}){
-  return routes.map((candidate,index)=>{const route=resolveRailAlternatives(candidate,opts.trainCache);return {route,...estimateRoute(route,cache,offers,tickets,opts),originalIndex:index};})
+  // Rank all non-dominated captured combinations against the same cost and
+  // stay references, then retain one selected combination per route. Do not
+  // normalize each route independently (that would change the trade-off).
+  if(['balance','more_time_at_preferred'].includes(opts.goal)){
+    const all=routes.flatMap((candidate,index)=>estimateAlternatives(candidate,cache,offers,tickets,opts).map(row=>({...row,candidateIndex:index})));
+    const ranked=rankItineraryComparisons(all,opts.goal,{timeWeight:opts.timeWeight});
+    const refs=new Map();
+    for(const row of ranked){const ref=row.assessment.bestValue?.reference;if(ref&&!refs.has(ref.tier))refs.set(ref.tier,ref);}
+    const seen=new Set();
+    return ranked.filter(row=>{if(seen.has(row.candidateIndex))return false;seen.add(row.candidateIndex);return true;}).map(row=>{
+      const {candidateIndex,assessment,...rest}=row;
+      return {...rest,originalIndex:candidateIndex,bestValueReference:refs.get(assessment.tier)};
+    });
+  }
+  return routes.map((candidate,index)=>{return {...estimateRoute(candidate,cache,offers,tickets,opts),originalIndex:index};})
     .sort((a,b)=>{
       if(a.complete!==b.complete)return a.complete?-1:1;
       if(a.conflicts!==b.conflicts)return a.conflicts-b.conflicts;

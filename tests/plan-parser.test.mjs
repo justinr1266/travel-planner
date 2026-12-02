@@ -129,7 +129,7 @@ test('A true by-date deadline remains flexible',async()=>{
   assert.equal(extracted.arrive_earliest,null);
 });
 
-test('Unspecified priority defaults to time-first without changing a deliberate user goal',()=>{
+test('Unspecified priority preserves a deliberate user goal',()=>{
   const p=plan();p.priority='unspecified';
   const previous={origin:'BCN',preferred:'SPC',destination:'MAD',goal:'lowest_cost',arrivalRule:'fixed'};
   const applied=applyPlanToForm(p,previous,{});
@@ -244,4 +244,13 @@ test('explicit named vacation beats unrelated Groq suggestion even when the requ
   const {plan:extracted}=await parseWithGroq(request,{apiKey:'test',fetchImpl});
   assert.equal(extracted.preferred,'SPC');
   assert.equal(extracted.destination_search,'specified');
+});
+
+test('Unspecified priority uses Best Value on a fresh form',()=>{
+  assert.equal(applyPlanToForm({...plan(),priority:'unspecified'},{},{}).trip.goal,'balance');
+});
+test('Explicitly combining cheap fares with maximum destination time preserves the combined goal',async()=>{
+  const fetchImpl=async()=>({ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content:JSON.stringify({...plan(),priority:'more_time_at_preferred'})}}]})});
+  const {plan:result}=await parseWithGroq('Barcelona to La Palma and then Madrid. Spend as much time as possible at La Palma and find the cheapest fares.',{apiKey:'test-key',fetchImpl});
+  assert.equal(result.priority,'balance');
 });

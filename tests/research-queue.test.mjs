@@ -67,7 +67,7 @@ test('traveler UI offers one batch control, stop, and a per-search fallback',()=
   assert.match(panel,/runFlightImportQueue\(broadTasks\(\)/);
   assert.match(panel,/captureFromOpenedOneWaySearch\(capture,task\)/);
   assert.match(panel,/broadBatchRunning/);
-  assert.match(panel,/await autoCacheBroadCapture\(capture\)/);
+  assert.match(panel,/await autoCacheBroadCapture\(capture,task,timing\)/);
   assert.doesNotMatch(panel.split("$('broadImportAll').addEventListener")[1]?.split("$('broadCaptureSave').addEventListener")[0]||'',/fetch\(/);
 });
 

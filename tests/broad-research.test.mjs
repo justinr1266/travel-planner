@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {researchTasks,researchKey,captureBroadSearch,researchAge,estimateRoute,compareBroadRoutes,TRAIN_ESTIMATE_EUR,MAX_BROAD_OPTIONS} from '../broad-research.mjs';
+import {researchTasks,researchKey,captureBroadSearch,researchAge,refreshLegacyFlightDates,estimateRoute,compareBroadRoutes,TRAIN_ESTIMATE_EUR,MAX_BROAD_OPTIONS} from '../broad-research.mjs';
 import {buildRoundTripTicket} from '../roundtrip-tickets.mjs';
 
 const flight=(from,to,date)=>({mode:'flight',from,to,date,key:`${from}|${to}|${date}|flight`});
@@ -27,12 +27,13 @@ test('unique one-way search jobs are reused across routes and separate return da
   assert.equal(researchKey({...outbound,mode:'train'}),null);
   assert.notEqual(researchKey(outbound),researchKey({...outbound,date:'2027-01-12'}));
 });
-test('one-way Best cards are cached with actual date and indicative quotes, capped at five',()=>{
+test('one-way Best cards are cached with actual date and indicative quotes, retained for joint schedule optimization',()=>{
   const sample=capture(...Array.from({length:7},(_,i)=>card('MAD','SPC','2027-01-11',`${String(9+i).padStart(2,'0')}:00`,'20:00',90+i)));
   const record=captureBroadSearch(sample,job,{now:'2026-11-13T05:00:00Z'});
-  assert.equal(record.options.length,MAX_BROAD_OPTIONS);
+  assert.equal(record.options.length,7);
+  assert.equal(MAX_BROAD_OPTIONS,60);
   assert.equal(record.resultCount,7);
-  assert.deepEqual(record.options.map(x=>x.estimatedEur),[90,91,92,93,94]);
+  assert.deepEqual(record.options.map(x=>x.estimatedEur),[90,91,92,93,94,95,96]);
   assert.equal(record.options[0].priceScope,'one_way_indicative');
   assert.equal(record.quoteStatus,'indicative');
   assert.ok(!Object.hasOwn(record.options[0],'checkedAt'));
@@ -183,4 +184,80 @@ test('consecutive separate-ticket flights cannot silently choose an overlapping 
   assert.equal(blocked.complete,false);
   assert.equal(blocked.conflicts,1);
   assert.equal(blocked.missing,1);
+});
+
+test('automatic flight save preserves capture timestamp across asynchronous persistence',async()=>{
+  const {saveOpenedFlightCapture}=await import('../broad-research.mjs');
+  const {googleFlightsSearchUrl}=await import('../search-links.mjs');
+  const snap={...capture(card('MAD','SPC','2027-01-11','11:30','13:35',82)),
+    sourceUrl:googleFlightsSearchUrl(outbound),capturedAt:'2026-11-13T05:00:00.123Z'};
+  const cache={};let saved=false;
+  const record=await saveOpenedFlightCapture(snap,job,cache,async()=>{
+    await new Promise(resolve=>setTimeout(resolve,5));
+    assert.equal(cache[job.key].capturedAt,snap.capturedAt);
+    saved=true;
+  });
+  assert.equal(saved,true);
+  assert.equal(record,cache[job.key]);
+  assert.equal(record.capturedAt,snap.capturedAt);
+  assert.equal(record.options[0].estimatedEur,82);
+});
+test('automatic flight save rejects mismatched URL, wrong cards and missing capture time',async()=>{
+  const {saveOpenedFlightCapture}=await import('../broad-research.mjs');
+  const {googleFlightsSearchUrl}=await import('../search-links.mjs');
+  const snap={...capture(card('MAD','SPC','2027-01-11','11:30','13:35',82)),
+    sourceUrl:googleFlightsSearchUrl(outbound),capturedAt:'2026-11-13T05:00:00.123Z'};
+  const cache={};const persist=()=>assert.fail('invalid capture must not persist');
+  await assert.rejects(saveOpenedFlightCapture({...snap,sourceUrl:googleFlightsSearchUrl(returning)},job,cache,persist),/one-way search/);
+  await assert.rejects(saveOpenedFlightCapture({...snap,text:card('BCN','SPC','2027-01-11','11:30','13:35',82)},job,cache,persist),/do not match/);
+  await assert.rejects(saveOpenedFlightCapture({...snap,capturedAt:undefined},job,cache,persist),/timestamp/);
+  assert.deepEqual(cache,{});
+});
+test('automatic flight save restores prior cache after persistence failure',async()=>{
+  const {saveOpenedFlightCapture}=await import('../broad-research.mjs');
+  const {googleFlightsSearchUrl}=await import('../search-links.mjs');
+  const snap={...capture(card('MAD','SPC','2027-01-11','11:30','13:35',82)),
+    sourceUrl:googleFlightsSearchUrl(outbound),capturedAt:'2026-11-13T05:00:00.123Z'};
+  const prior=stored(outbound,[['11:30','13:35',100]]);
+  for(const cache of [{},{[job.key]:prior}]){
+    const previous=cache[job.key];
+    await assert.rejects(saveOpenedFlightCapture(snap,job,cache,async()=>{throw Error('storage failed');}),/storage failed/);
+    assert.equal(cache[job.key],previous);
+    if(!previous)assert.equal(Object.hasOwn(cache,job.key),false);
+  }
+});
+test('automated flight save owns the transaction rather than racing storage notifications',()=>{
+  const panel=readFileSync(new URL('../panel.mjs',import.meta.url),'utf8');
+  assert.match(panel,/await autoCacheBroadCapture\(capture,task,timing\)/);
+  assert.match(panel,/await saveOpenedFlightCapture\(capture,task,broadCache,persist\)/);
+  assert.match(panel,/if\(!broadImportBusy\)void autoCacheBroadCapture\(pendingFlightCapture\)/);
+});
+
+test('two-day arrival reduces the preferred destination stay by a day without altering provider duration',()=>{
+  const a=direct.legs[0],b=direct.legs[1];
+  const cache={
+    [researchKey(a)]:captureBroadSearch(capture(card('BCN','SPC',a.date,'23:10','10:05',142,'one_way_search_quote','Iberia',2,'35 hr 55 min')),{key:researchKey(a),leg:a}),
+    [researchKey(b)]:captureBroadSearch(capture(card('SPC','MAD',b.date,'11:20','22:45',55,'one_way_search_quote','Binter',0,'10 hr 25 min')),{key:researchKey(b),leg:b})
+  };
+  const row=estimateRoute(direct,cache);
+  assert.equal(row.destinationStay.arrivalDate,'2027-01-13');
+  assert.equal(row.destinationStay.minutes,121*60+15);
+  assert.equal(row.observedDurationMinutes,46*60+20);
+});
+test('unknown flight arrival day cannot establish a connection or destination stay',()=>{
+  const a=direct.legs[0],b=direct.legs[1];
+  const record=stored(a,[['23:10','10:05',142]]);
+  record.options[0].arrivalDayOffset=null;
+  const cache={[researchKey(a)]:record,[researchKey(b)]:stored(b,[['11:20','22:45',55]])};
+  assert.equal(estimateRoute(direct,cache).destinationStay,null);
+  const next=flight('SPC','MAD','2027-01-12');
+  const row=estimateRoute({...direct,legs:[a,next]}, {...cache,[researchKey(next)]:stored(next,[['13:00','20:00',50]])});
+  assert.equal(row.uncheckedConnections,1);
+});
+test('migration refreshes ambiguous legacy flight records while retaining unaffected and new ones',()=>{
+  const oldOvernight=stored(outbound,[['23:10','10:05',142,1]]);
+  const oldSameDay=stored(returning,[['11:20','22:45',55]]);
+  const fresh={...oldOvernight,arrivalDateVersion:2};
+  const result=refreshLegacyFlightDates({oldOvernight,oldSameDay,fresh});
+  assert.deepEqual(result,{oldSameDay,fresh});
 });

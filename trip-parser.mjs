@@ -204,7 +204,8 @@ export function normalizeTripWithDiagnostics(text, rawPlan, {referenceDate=new D
     plan.min_nights_at_preferred = null;
   }
   if (plan.preferred && /(?:spend(?:ing)?\s+(?:as\s+much|the\s+most|maximum)\s+time|maximi[sz]e\s+(?:my\s+)?time|as\s+long\s+as\s+possible)/i.test(request)) {
-    plan.priority='more_time_at_preferred';
+    // Preserve an explicitly combined cost/time objective.
+    plan.priority=/\b(?:cheap(?:er|est)?|budget|low(?:est)?[ -]cost|(?:minimi[sz]e|reduce|save)\s+(?:on\s+)?(?:money|costs?|fares?|spending)|(?:as little|least)\s+(?:amount\s+of\s+)?(?:money|cost)|affordable)\b/i.test(request) ? 'balance' : 'more_time_at_preferred';
   }
   if (plan.fixed_arrival===true && plan.arrive_latest && !plan.arrive_earliest) {
     plan.arrive_earliest=plan.arrive_latest;

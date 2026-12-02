@@ -1,4 +1,4 @@
-import {trainJourneyMatch,fallbackJourneyMatch,airportCityFallback} from './train-endpoints.mjs';
+import {trainJourneyMatch,fallbackJourneyMatch} from './train-endpoints.mjs';
 import {isOmioHomepage} from './train-import-readiness.mjs';
 // Trainline/Omio research is a user-reviewed browser workflow, not a rail API.
 // A captured search result is indicative until the traveler confirms its fare.
@@ -250,14 +250,8 @@ export function indicativeTrainQuote(cache,leg){
       ...((item.alternativeRoute===true||item.cityFallback===true)?{alternativeRoute:item.alternativeRoute===true,cityFallback:item.cityFallback===true,transferRequired:true,fromDistanceKm:item.fromDistanceKm??null,toDistanceKm:item.toDistanceKm??null}:{})}:null;
 }
 
-// One bounded retry, only for an unresolved airport search. A review/date
-// mismatch, user stop, or successful primary search must never be retried.
-export async function runAirportFirstTrainSearch(task,{attempt,shouldStop=()=>false,onFallback=()=>{}}){
-  const result=await attempt(task);
-  const fallback=airportCityFallback(task);
-  if(!result?.ok&&result?.retryCity&&fallback&&!shouldStop()){
-    onFallback(fallback);
-    return await attempt(fallback);
-  }
-  return result;
+// Explicit airport searches remain available for legacy itineraries, but
+// automated research must not open those searches. Regenerate to get city legs.
+export function automaticTrainResearchTasks(tasks){
+  return tasks.filter(task=>!['from','to'].some(side=>task.leg?.researchEndpoints?.[side]?.kind==='airport'));
 }

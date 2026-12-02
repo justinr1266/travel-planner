@@ -36,6 +36,25 @@ function weekdayLabel(label){
   const match=String(label).match(/\b(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sun|Mon|Tue|Wed|Thu|Fri|Sat)\b/i);
   return match?match[1].toLowerCase().slice(0,3):null;
 }
+// Resolve the actual calendar difference, not merely whether the dates differ.
+// With no year in a card label, use both weekdays to disambiguate leap days.
+function arrivalOffsetFromLabels(departureLabel,arrivalLabel,dateISO){
+  const dep=monthDay(departureLabel),arr=monthDay(arrivalLabel);
+  if(!dep||!arr||dateISO&&dateISO.slice(5)!==dep)return null;
+  const offsets=new Set();
+  const years=dateISO?[Number(dateISO.slice(0,4))]:Array.from({length:28},(_,i)=>2000+i);
+  for(const year of years){
+    const start=new Date(`${year}-${dep}T00:00:00Z`);
+    if(!Number.isFinite(+start)||start.toISOString().slice(5,10)!==dep)continue;
+    const depWeekday=weekdayLabel(departureLabel),arrWeekday=weekdayLabel(arrivalLabel);
+    if(depWeekday&&WEEKDAYS[start.getUTCDay()]!==depWeekday)continue;
+    for(let days=0;days<=2;days++){
+      const end=new Date(+start+days*86400000);
+      if(end.toISOString().slice(5,10)===arr&&(!arrWeekday||WEEKDAYS[end.getUTCDay()]===arrWeekday))offsets.add(days);
+    }
+  }
+  return offsets.size===1?[...offsets][0]:null;
+}
 function decodeEntities(value){
   return String(value).replace(/&(?:amp|quot|apos|lt|gt|nbsp|#39|#x27|#34);/gi,ent=>({
     '&amp;':'&','&quot;':'"','&apos;':"'",'&lt;':'<','&gt;':'>','&nbsp;':' ','&#39;':"'",'&#x27;':"'",'&#34;':'"'
@@ -91,9 +110,14 @@ function parseCapturedCard(html){
   const md=dateISO?.slice(5)||monthDay(dateLabel);
   if(!md)return null;
   const stops=Number(tagAttr(opening,'data-routewise-stops'));
-  const arrivalDayOffset=Number(tagAttr(opening,'data-routewise-arrival-offset')||'0');
-  if(!Number.isInteger(stops)||stops<0||stops>10||
-    !Number.isInteger(arrivalDayOffset)||arrivalDayOffset<0||arrivalDayOffset>2)return null;
+  const rawOffset=tagAttr(opening,'data-routewise-arrival-offset');
+  // Old snapshots often still contain the full accessibility label.
+  const summary=(html.match(/<[^<>]{1,5000}>/g)||[]).map(tag=>tagAttr(tag,'aria-label')).find(label=>/\bLeaves\b.+\band arrives at\b/i.test(label))||'';
+  const arrivalLabel=tagAttr(opening,'data-routewise-arrival-date-label')||
+    summary.match(/\band arrives at\s+.+?\s+at\s+.+?\s+on\s+((?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+[A-Za-z]+\s+\d{1,2})/i)?.[1]||'';
+  const arrivalDayOffset=arrivalLabel?arrivalOffsetFromLabels(dateLabel,arrivalLabel,dateISO):
+    /^[012]$/.test(rawOffset)?Number(rawOffset):null;
+  if(!Number.isInteger(stops)||stops<0||stops>10)return null;
   const quoted=tagAttr(opening,'data-routewise-price');
   const displayedPriceEur=quoted?moneyValue(quoted):null;
   const scope=tagAttr(opening,'data-routewise-price-scope');
@@ -126,7 +150,7 @@ function parseHtmlCard(html){
   const depMonthDay=monthDay(route[3]),arrMonthDay=monthDay(route[6]);
   if(!depMonthDay||!arrMonthDay)return null;
   if(identifiers.dateISO && identifiers.dateISO.slice(5)!==depMonthDay)return null;
-  const arrivalDayOffset=depMonthDay===arrMonthDay?0:1;
+  const arrivalDayOffset=arrivalOffsetFromLabels(route[3],route[6],identifiers.dateISO);
   const priceScope=/\bround trip\b/i.test(label)?'round_trip_search_quote':
     /\bone way\b/i.test(label)?'one_way_search_quote':'displayed_search_quote';
   const displayedPriceEur=quoted?moneyValue(quoted[1]):null;

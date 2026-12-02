@@ -87,3 +87,54 @@ test('the actual five-option example puts two complete flight itineraries ahead 
   assert.deepEqual(shown.slice(0,2).map(x=>x.route.name),['Madrid flights','direct flights']);
   assert.ok(shown.slice(2).every(x=>x.assessment.label==='Incomplete estimate'));
 });
+
+const laPalma=()=>[
+  route('via Seville',{total:165,destinationHours:60+35/60}),
+  route('via Madrid',{total:186,destinationHours:72+50/60}),
+  route('via both',{total:242,destinationHours:54.75}),
+  route('basic',{total:245,destinationHours:141.75}),
+  route('return via Seville',{total:316,destinationHours:71+25/60})
+];
+test('Best Value defaults to equal weights and preserves the three non-dominated La Palma routes',()=>{
+  const ranked=rankItineraryComparisons(laPalma());
+  assert.equal(ranked[0].route.name,'basic');
+  assert.deepEqual(new Set(ranked.slice(0,3).map(r=>r.route.name)),new Set(['basic','via Madrid','via Seville']));
+  assert.equal(ranked.length,5);
+  assert.ok(ranked.slice(3).every(r=>r.assessment.bestValue.paretoFront>0));
+  assert.match(rankingExplanation('balance',ranked[0].assessment),/50% cost \/ 50% destination time/);
+});
+test('adjustable Best Value weights change ranking; endpoints match explicit single-objective modes',()=>{
+  for(const [weight,goal] of [[0,'lowest_cost'],[100,'more_time_at_preferred']]) {
+    assert.deepEqual(rankItineraryComparisons(laPalma(),'balance',{timeWeight:weight}).map(r=>r.route.name),rankItineraryComparisons(laPalma(),goal).map(r=>r.route.name));
+  }
+  assert.equal(rankItineraryComparisons(laPalma(),'balance',{timeWeight:10})[0].route.name,'via Seville');
+});
+test('Best Value never treats unknown stay time as a zero-duration stay or partial prices as complete',()=>{
+  const rows=[route('missing time',{total:10,destinationHours:null}),route('known',{total:200,destinationHours:20}),route('conflict',{total:1,destinationHours:1000,conflicts:1}),route('partial',{complete:false,total:null,known:0,missing:1,destinationHours:1000})];
+  const ranked=rankItineraryComparisons(rows);
+  assert.deepEqual(ranked.map(r=>r.route.name),['known','missing time','partial','conflict']);
+  assert.equal(ranked[1].assessment.bestValue,undefined);
+  assert.match(rankingExplanation('balance',ranked[1].assessment),/time unavailable/);
+  assert.equal(rankItineraryComparisons([route('a',{total:15,destinationHours:null}),route('b',{total:10,destinationHours:null})])[0].route.name,'b');
+});
+test('Best Value handles zero fares and zero stays without nonfinite scores',()=>{
+  const ranked=rankItineraryComparisons([route('free',{total:0,destinationHours:0}),route('paid',{total:15,destinationHours:0})]);
+  assert.equal(ranked[0].route.name,'free');
+  assert.ok(ranked.every(r=>Number.isFinite(r.assessment.bestValue.score)));
+});
+test('invalid weight falls back to 50 and out-of-range weights are clamped',()=>{
+  for(const weight of [undefined,null,'bad','',true]) assert.equal(rankItineraryComparisons(laPalma(),'balance',{timeWeight:weight})[0].assessment.bestValue.timeWeight,50);
+  assert.equal(rankItineraryComparisons(laPalma(),'balance',{timeWeight:-5})[0].assessment.bestValue.timeWeight,0);
+  assert.equal(rankItineraryComparisons(laPalma(),'balance',{timeWeight:110})[0].assessment.bestValue.timeWeight,100);
+});
+
+test('Best Value weighted score outranks Pareto tier while retaining its label',()=>{
+  const rows=[route('via Seville',{total:190,destinationHours:156+35/60}),
+    route('via Madrid',{total:225,destinationHours:158+35/60}),
+    route('via both',{total:296,destinationHours:161.25}),
+    route('basic',{total:197,destinationHours:145.25}),
+    route('return via Seville',{total:268,destinationHours:147+55/60})];
+  const ranked=rankItineraryComparisons(rows,'balance');
+  assert.deepEqual(ranked.map(r=>r.route.name),['via Seville','basic','via Madrid','via both','return via Seville']);
+  assert.ok(ranked[1].assessment.bestValue.paretoFront>0);
+});

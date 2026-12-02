@@ -45,7 +45,9 @@ test('panel has a confirmation, restore control, storage and exclusion-aware vie
   assert.match(src,/data-broad-no-flights/);
   assert.match(src,/data-broad-restore/);
   assert.match(src,/window\.confirm/);
-  assert.match(src,/function visibleRoutes\(\).*excludeUnavailableFlightRoutes/);
+  assert.match(src,/function visibleBaseRoutes\(\).*excludeUnavailableFlightRoutes/);
+  assert.match(src,/function visibleRoutes\(\).*rankedComparisons\(\)/);
+  assert.match(src,/function rankedComparisons\(allRoutes=visibleBaseRoutes\(\)\)/);
   assert.match(src,/await persist\(\);render\(\);/);
 });
 

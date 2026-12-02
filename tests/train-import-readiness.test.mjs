@@ -126,3 +126,84 @@ test('a transient homepage does not interrupt a search that subsequently resolve
   assert.equal(result.status,'ready');
   assert.equal(result.capture.journeys[0].priceText,'€19');
 });
+
+test('default matching train capture settles in one second with five readings',async()=>{
+  const clock=fakeClock();
+  const result=await waitForStableTrainResults({task:requested,read:async()=>page(),now:clock.now,sleep:clock.sleep});
+  assert.equal(result.status,'ready');
+  assert.equal(result.attempts,5);
+  assert.equal(clock.time(),1000);
+});
+
+test('default fast window restarts for late matching cards and loading state',async()=>{
+  const clock=fakeClock();
+  const final=page([journey('€19'),journey('€12')]);
+  const result=await waitForStableTrainResults({task:requested,now:clock.now,sleep:clock.sleep,
+    read:async()=>clock.time()<1000?page():clock.time()<2000?page(final.journeys,{pageBusy:true}):final});
+  assert.equal(result.status,'ready');
+  assert.equal(clock.time(),3000);
+  assert.deepEqual(result.capture.journeys,final.journeys);
+});
+
+test('default review window remains eight seconds for a nonmatching result',async()=>{
+  const clock=fakeClock();
+  const result=await waitForStableTrainResults({task:requested,now:clock.now,sleep:clock.sleep,
+    read:async()=>page([{...journey(),toStation:'Madrid Atocha'}])});
+  assert.equal(result.status,'ready');
+  assert.equal(clock.time(),8000);
+});
+
+test('panel evidence gate can keep the slow window until a valid capture appears',async()=>{
+  const clock=fakeClock();
+  const result=await waitForStableTrainResults({task:requested,now:clock.now,sleep:clock.sleep,
+    read:async()=>page([journey()],{departureDateText:clock.time()<3000?'Tue, Jan 12':'Mon, Jan 11'}),
+    canFastSettle:snapshot=>snapshot.departureDateText==='Mon, Jan 11'});
+  assert.equal(result.status,'ready');
+  assert.equal(clock.time(),4000);
+});
+
+test('default homepage redirect retains the eight-second grace period',async()=>{
+  const clock=fakeClock();
+  const result=await waitForStableTrainResults({task:requested,now:clock.now,sleep:clock.sleep,
+    read:async()=>page([],{sourceUrl:'https://www.omio.com/',cardSource:'text_fallback'})});
+  assert.equal(result.status,'homepage_redirect');
+  assert.equal(clock.time(),8000);
+});
+
+
+test('standard train capture keeps two seconds and reports observable stages',async()=>{
+  const clock=fakeClock();
+  const result=await waitForStableTrainResults({task:requested,standard:true,read:async()=>clock.time()<500?null:page(),now:clock.now,sleep:clock.sleep});
+  assert.equal(result.status,'ready');
+  assert.equal(clock.time(),2500);
+  assert.deepEqual(result.timing,{firstCardsMs:500,firstResultsMs:500,observationMs:2000,finalStableMs:2000,samples:11});
+});
+
+test('fast matching Omio results can settle before unrelated resources finish',async()=>{
+  const clock=fakeClock();
+  const result=await waitForStableTrainResults({task:requested,now:clock.now,sleep:clock.sleep,
+    read:async()=>page([journey()],{documentId:'fresh',readyState:'interactive',tabComplete:false,departureDateText:'Mon, Jan 11'}),
+    canFastSettle:s=>s.departureDateText==='Mon, Jan 11'});
+  assert.equal(result.status,'ready');assert.equal(clock.time(),1000);
+  assert.equal(result.timing.firstCardsMs,0);assert.equal(result.timing.firstResultsMs,0);
+});
+test('standard mode waits for full load even when all other evidence is present',async()=>{
+  const clock=fakeClock();
+  const result=await waitForStableTrainResults({task:requested,standard:true,now:clock.now,sleep:clock.sleep,
+    read:async()=>page([journey()],{readyState:clock.time()<2000?'interactive':'complete',tabComplete:clock.time()>=2000}),canFastSettle:()=>true});
+  assert.equal(result.status,'ready');assert.equal(clock.time(),4000);assert.equal(result.timing.firstCardsMs,0);assert.equal(result.timing.firstResultsMs,2000);
+});
+test('early Omio results must have valid evidence and no busy result containers',async()=>{
+  for(const busy of [false,true]){
+    const clock=fakeClock();
+    const result=await waitForStableTrainResults({task:requested,now:clock.now,sleep:clock.sleep,timeoutMs:3000,
+      read:async()=>page([journey()],{readyState:'interactive',tabComplete:false,pageBusy:busy}),canFastSettle:()=>busy});
+    assert.equal(result.status,'timeout');
+  }
+});
+test('Omio document identity change resets the partial-load observation',async()=>{
+  const clock=fakeClock();
+  const result=await waitForStableTrainResults({task:requested,now:clock.now,sleep:clock.sleep,
+    read:async()=>page([journey()],{documentId:clock.time()<500?'first':'second',readyState:'interactive',tabComplete:false}),canFastSettle:()=>true});
+  assert.equal(result.status,'ready');assert.equal(clock.time(),1500);
+});
