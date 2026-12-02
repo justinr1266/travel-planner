@@ -288,3 +288,5 @@ label{font-size:12px}input,select,textarea{border-color:#c9d3c9;border-radius:8p
 .itinerary-notes{font-size:11px;line-height:1.5;color:var(--muted);margin:10px 0 12px}.itinerary-notes p{margin:0}.itinerary-notes ul{padding-left:17px;margin:0 0 7px;color:var(--muted)}.itinerary-notes li+li{margin-top:3px}
 .selected-action-buttons{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;width:100%}
 .selected-itinerary-actions>p{text-align:right}
+
+.research-review{margin:12px 0}.research-review details{border:1px solid var(--border,#d8ddd8);border-radius:8px;padding:10px 12px}.research-review summary{cursor:pointer;font-size:13px;font-weight:600}.research-review .broad-task{margin-top:8px}.research-review[hidden]{display:none}

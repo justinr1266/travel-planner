@@ -38,7 +38,7 @@ test('manual train editor remains within advanced controls across list refreshes
   assert.match(render,/\$\('trainSearchList'\).innerHTML=/);
   assert.doesNotMatch(render,/panel.innerHTML=/);
   const wrapper=js.split('async function openAndImportTrain(task,')[1].split('async function importAllTrains(')[0];
-  assert.match(wrapper,/if\(!result\?\.ok\)\{[\s\S]*?\$\('reviewTrainImport'\).hidden=false/);
+  assert.match(wrapper,/if\(!result\?\.ok\)\{[\s\S]*?\$\('reviewTrainImport'\).hidden=Boolean\(options.tabSession\)/);
   assert.doesNotMatch(wrapper,/scrollIntoView|revealTrainEditor\(/);
   assert.match(html,/id="reviewTrainImport"[^>]*hidden/);
   assert.match(js,/\$\('reviewTrainImport'\).addEventListener\('click',revealTrainEditor\)/);
@@ -57,4 +57,12 @@ test('expanded route starts with journey rows, repeated metadata is nested in di
     assert.ok(!main.includes(repeated));assert.ok(advanced.includes(repeated));
   }
   assert.match(main,/Final arrival/);
+});
+
+test('batch review lists skipped searches and preserves the matching train tab for explicit capture',()=>{
+  assert.match(html,/id="researchReview"[^>]*hidden/);
+  assert.match(js,/setResearchReview\(report.failures\)/);
+  assert.match(js,/trainResearchTabId=tab.id/);
+  assert.match(js,/openTrainImport\(task.key\);/);
+  assert.match(js,/setResearchReview\(\[\]\)/);
 });

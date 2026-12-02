@@ -19,6 +19,27 @@ export function countryCode(name, records=LOCATION_RECORDS) {
   }
   return null;
 }
+// City aliases are indexed separately from airport codes/names. Prefer a
+// metro record, then known airport size; use the name as a fallback only.
+function cityRank(row) {
+  if(row[4]==='metro') return 100;
+  const size={large_airport:30,medium_airport:20,small_airport:10}[row[7]]??15;
+  return size+(/\binternational\b/i.test(row[3]||'')?2:0);
+}
+function cityAliases(row) {
+  const city=fold(row[1]);
+  const out=[city];
+  if(city && !city.endsWith(' city')) out.push(city+' city');
+  // Common colloquial aliases that cannot be inferred from a municipality.
+  if(city==='new york' && row[2]==='US') out.push('nyc');
+  return out;
+}
+// Preserve existing cross-country disambiguation; airport size is only a
+// comparison between airports serving the same city in the same country.
+function bestCity(rows){
+  if(!rows.length)return undefined;
+  return rows.filter(row=>row[2]===rows[0][2]).sort((a,b)=>cityRank(b)-cityRank(a)||a[0].localeCompare(b[0]))[0];
+}
 export function airportDirectory(records=LOCATION_RECORDS) {
   return Object.fromEntries(records.map(([code,city,country,label])=>[code,label||city]));
 }
@@ -30,10 +51,11 @@ export function resolveLocation(query,{country=null,records=LOCATION_RECORDS}={}
   const countryFilter = country ? countryCode(country,records) : null;
   const matches = records.filter(r=>!countryFilter || r[2]===countryFilter);
   const byCode = matches.find(r=>fold(r[0])===requested);
-  const byCity = matches.filter(r=>fold(r[1])===requested);
+  const exactCity = matches.filter(r=>fold(r[1])===requested);
+  const byCity = exactCity.length ? exactCity : matches.filter(r=>cityAliases(r).includes(requested));
   const byName = matches.filter(r=>fold(r[3])===requested);
   const byAirportPrefix = matches.filter(r=>fold(r[3]).startsWith(requested+' '));
-  const candidate = byCode || byCity.find(r=>r[4]==='metro') || byCity[0] || byName[0] || byAirportPrefix[0];
+  const candidate = byCode || byName[0] || bestCity(byCity) || bestCity(byAirportPrefix);
   if (!candidate) return null;
   return {code:candidate[0],city:candidate[1],country:candidate[2],label:candidate[3],kind:candidate[4]};
 }
@@ -46,7 +68,7 @@ export function locationMentionedInText(text, code, {records=LOCATION_RECORDS}={
   const haystack=` ${fold(text)} `;
   const label=String(place[3]||'');
   const shortLabel=label.replace(/\s+(?:(?:international|regional|city|municipal)\s+)?(?:airport|aeropuerto|aerodrome|airfield)\s*$/i,'');
-  const names=[place[0],place[1],label,shortLabel];
+  const names=[place[0],place[1],label,shortLabel,...cityAliases(place)];
   for(const name of names) {
     const normalized=fold(name);
     if(normalized.length<3 || normalized==='airport') continue;
@@ -90,6 +112,7 @@ function preferredIndex(records) {
   for(const row of records) {
     add(row[0],row,150); // exact IATA code
     add(row[1],row,110); // municipality
+    for(const alias of cityAliases(row)) if(alias!==fold(row[1])) add(alias,row,109);
     add(row[3],row,140); // exact airport name
     // "La Palma" should match "La Palma Airport" without a country-specific
     // list. Generic airport suffixes also work for arbitrary other places.
@@ -101,8 +124,9 @@ function preferredIndex(records) {
 }
 
 const PRIMARY_PATTERNS=Object.freeze([
+  {rank:118,pattern:/\b(?:maximi[sz](?:e|ing)|optimi[sz](?:e|ing))\s+(?:(?:my|our|the)\s+)?time\s+(?:in|on|at)\s+/gi},
   {rank:120,pattern:/\b(?:primary|main|vacation)\s+destination\s*(?:(?:is|:|of)\s*)?/gi},
-  {rank:115,pattern:/\b(?:spend(?:ing)?|stay(?:ing)?)\s+(?:(?:as\s+much|the\s+most|most|maximum|more)\s+time\s+)?(?:in|on|at)\s+/gi},
+  {rank:115,pattern:/\b(?:spend(?:ing)?|stay(?:ing)?)\s+(?:(?:as\s+much|the\s+most|most|maximum|more)\s+time\s+(?:as\s+possible\s+)?)?(?:in|on|at)\s+/gi},
   {rank:105,pattern:/\b(?:preferably|especially|ideally)\s+(?:in\s+|on\s+)?/gi},
   {rank:100,pattern:/\b(?:want|wish|plan|hope|like)\s+to\s+(?:go|travel|fly)\s+to\s+/gi},
   {rank:100,pattern:/\b(?:want|wish|plan|hope|like)\s+to\s+(?:visit|explore|see)\s+/gi},
@@ -125,7 +149,7 @@ function preferredAfter(text,index,preferredCountry) {
     const sorted=[...matches].sort((a,b)=>
       (b.rank+(preferredCountry&&b.row[2]===preferredCountry?25:0))-
       (a.rank+(preferredCountry&&a.row[2]===preferredCountry?25:0)) ||
-      a.row[0].localeCompare(b.row[0]));
+      (a.row[2]===b.row[2]?cityRank(b.row)-cityRank(a.row):0) || a.row[0].localeCompare(b.row[0]));
     return {code:sorted[0].row[0],name:value,country:sorted[0].row[2]};
   }
   return null;
@@ -166,11 +190,14 @@ function endpointIndex(records){
   const cached=endpointAliases.get(records);
   if(cached) return cached;
   const aliases=new Map();
+  const ranked=new Map();
   for(const row of records){
-    const code=row[0];
-    for(const value of [row[0],row[1],row[3]]){
+    for(const [value,rank] of [[row[0],4],[row[3],3],[row[1],2],...cityAliases(row).filter(v=>v!==fold(row[1])).map(v=>[v,1])]){
       const key=fold(value);
-      if(key && (!aliases.has(key) || (row[4]==='metro' && value===row[1]))) aliases.set(key,code);
+      const previous=ranked.get(key);
+      if(key && (!previous||rank>previous.rank||(rank===previous.rank&&row[2]===previous.row[2]&&cityRank(row)>cityRank(previous.row)))) {
+        aliases.set(key,row[0]);ranked.set(key,{rank,row});
+      }
     }
   }
   endpointAliases.set(records,aliases);

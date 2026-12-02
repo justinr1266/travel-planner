@@ -1,3 +1,15 @@
+import {itineraryPriceDisplay} from './itinerary-display.mjs';
+// A provider failure outside this itinerary cannot invalidate its own fares.
+// Never allow selection while research is changing the candidate set.
+export function itinerarySelectionState(row,{phase,running=false}={}){
+  if(running||!['complete','idle','paused','error'].includes(phase))return {allowed:false,reason:''};
+  if(!row)return {allowed:false,reason:''};
+  const summary=itineraryPriceDisplay(row);
+  if(summary.conflict)return {allowed:false,reason:'Resolve the connection conflict before selecting this itinerary.'};
+  if(row.deadline?.status==='conflict')return {allowed:false,reason:'This itinerary does not meet the final arrival requirement.'};
+  if(!summary.complete)return {allowed:false,reason:'Some fares for this itinerary are still missing.'};
+  return {allowed:true,reason:''};
+}
 // Presentation only: retain every selected leg, including local transfers.
 export function visibleComparisonLimit(dashboard,phase,limit=5){
   return dashboard&&['building','running'].includes(phase)?3:limit;

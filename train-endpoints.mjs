@@ -14,7 +14,12 @@ export function matchesTrainEndpoint(value,endpoint,legacyLabel){
     // Match a full city token at the beginning/end or in parentheses, not
     // substrings such as York versus New York. Ambiguous worldwide city names
     // need country evidence on the card rather than automatic guessing.
-    const cityMatch=label===city||label.startsWith(city+' ')||label.endsWith(' '+city);
+    const parts=String(value||'').split(',').map(fold).filter(Boolean);
+    const usStates=/^(?:al|ak|az|ar|ca|co|ct|de|dc|fl|ga|hi|id|il|in|ia|ks|ky|la|me|md|ma|mi|mn|ms|mo|mt|ne|nv|nh|nj|nm|ny|nc|nd|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|vt|va|wa|wv|wi|wy)$/;
+    // Omio US cards can use 'Penn Station, New York, NY'. Match the
+    // city field exactly, only with an explicit US postal-state suffix.
+    const usStation=endpoint.country==='US'&&parts.length>=3&&usStates.test(parts.at(-1));
+    const cityMatch=usStation?parts.at(-2)===city:label===city||label.startsWith(city+' ')||label.endsWith(' '+city);
     if(!cityMatch)return false;
     // A distinct station label plus the country-qualified opened search is
     // sufficient for an indicative quote, but an ambiguous bare city is not.
@@ -65,6 +70,17 @@ export function trainJourneyMatch(journey,task){
   return {from,to,partial};
 }
 export function matchesTrainJourney(journey,task){return Boolean(trainJourneyMatch(journey,task));}
+
+// When a qualified non-US city search is retried without its country, a
+// station name alone no longer proves which country an ambiguous city is in.
+// Leave such results for review unless the station label or position ID
+// retains country-specific evidence.
+export function cityOnlyRetryEndpointEvidence(endpoint,label){
+  if(endpoint?.kind!=='city'||endpoint.country==='US'||endpoint.omioPositionId)return true;
+  const city=fold(endpoint.city),country=fold(countryName(endpoint.country));
+  if((cityCountries.get(city)?.size||0)<=1)return true;
+  return Boolean(country&&fold(label).endsWith(' '+country));
+}
 
 // A fallback is a distinct city search, not an airport fare. Preserve the
 // original target for projection of the unpriced airport transfer.

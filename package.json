@@ -1,6 +1,6 @@
 {
   "name": "routewise-extension-starter",
-  "version": "0.4.40",
+  "version": "0.4.43",
   "private": true,
   "type": "module",
   "scripts": {

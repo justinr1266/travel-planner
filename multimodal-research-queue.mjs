@@ -51,10 +51,11 @@ export async function runMultimodalResearchQueue({getContext,importTask,isCached
         if(next.mode==='train')reuse.train={reuseTabId:result.tabId??null,reuseDocumentId:result.documentId??null};
       }else{
         decision.outcome='needs-review';decision.error=String(result?.error||'Import unavailable');
-        report.failures.push({task:next,error:decision.error});
+        report.failures.push({task:next,error:decision.error,tabId:Number.isInteger(result?.tabId)?result.tabId:null});
         if(next.mode==='flight')reuse.flight.reuseTabId=null;
-        // Stop issuing searches on either provider, but finish already-running work.
-        if(next.mode==='train')report.paused=true;
+        // Do not reuse a failed tab; keep it available for manual review.
+        // A failed search is attempted only once per batch and stays uncached.
+        if(next.mode==='train')reuse.train={reuseTabId:null,reuseDocumentId:null};
       }
       active.delete(next.mode);
       publish();

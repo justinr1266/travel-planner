@@ -19,7 +19,7 @@ Location rule: Understand arbitrary cities and regions worldwide. For origin, pr
 When the origin and end are the same, preserve both.
 A country or region WITHOUT a city (for example Sweden or Portugal) belongs in requested_regions. Use destination_search='region' and preferred=null. Do not invent Stockholm or Lisbon.
 'Any cool places' or 'anywhere' without a geographic restriction => destination_search='open', preferred=null.
-If the traveler requires two or more distinct vacation stays (not optional connections or alternatives), include the exact hard_constraints entry "Unsupported: multiple mandatory destination stays". Preserve their requested stays in the other constraints; do not silently turn one into an optional connection.
+A start and a final endpoint surrounding ONE preferred vacation city is a supported trip, including "maximizing time in [city] before ending in [city]". Do not count start/end as vacation stays merely because they are named. If the traveler requires two or more distinct vacation stays (not optional connections or alternatives), include the exact hard_constraints entry "Unsupported: multiple mandatory destination stays". Preserve their requested stays in the other constraints; do not silently turn one into an optional connection.
 A named vacation destination => preferred=<code>, destination_search='specified'. A connection point is not necessarily a vacation destination.
 Copy the traveler's explicitly named vacation destination faithfully; never substitute a nearby island, similarly named city, or plausible connection airport. If uncertain about its IATA code, output the full place name and let local location resolution verify it.
 

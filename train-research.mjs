@@ -1,4 +1,4 @@
-import {trainJourneyMatch,fallbackJourneyMatch} from './train-endpoints.mjs';
+import {trainJourneyMatch,fallbackJourneyMatch,cityOnlyRetryEndpointEvidence} from './train-endpoints.mjs';
 import {isOmioHomepage} from './train-import-readiness.mjs';
 // Trainline/Omio research is a user-reviewed browser workflow, not a rail API.
 // A captured search result is indicative until the traveler confirms its fare.
@@ -39,16 +39,17 @@ export function trainResearchTasks(routes){
 // The traveler must still verify the resulting site's date, stops and mode.
 // Provider-facing aliases verified by actual Omio affiliate-link searches.
 // Keep these separate from airport identities, labels and cache keys.
-function omioSearchTerm(endpoint,fallback){
+function omioSearchTerm(endpoint,fallback,{cityOnly=false}={}){
   if(endpoint?.kind==='airport' && /^[A-Z]{3}$/.test(endpoint.airportCode||''))return `${endpoint.airportCode} Airport`;
+  if(endpoint?.kind==='city' && (endpoint.country==='US'||cityOnly) && endpoint.city) return normalizedStation(endpoint.city);
   return normalizedStation(endpoint?.searchName||fallback);
 }
-export function trainSearchUrl(task){
+export function trainSearchUrl(task,{cityOnly=false}={}){
   const leg=task?.leg||task;
   if(!trainResearchKey(leg))throw new Error('Choose a dated train segment.');
   const url=new URL('https://www.omio.com/links/626fa8a9-f982-43d0-ace9-9a13f6b14612');
-  url.searchParams.set('departurePosTerm',omioSearchTerm(leg.researchEndpoints?.from,leg.fromLabel||leg.from));
-  url.searchParams.set('arrivalPosTerm',omioSearchTerm(leg.researchEndpoints?.to,leg.toLabel||leg.to));
+  url.searchParams.set('departurePosTerm',omioSearchTerm(leg.researchEndpoints?.from,leg.fromLabel||leg.from,{cityOnly}));
+  url.searchParams.set('arrivalPosTerm',omioSearchTerm(leg.researchEndpoints?.to,leg.toLabel||leg.to,{cityOnly}));
   for(const [side,param] of [['from','departurePos'],['to','arrivalPos']]){
     const id=leg.researchEndpoints?.[side]?.omioPositionId;
     if(Number.isSafeInteger(id)&&id>0)url.searchParams.set(param,String(id));
@@ -57,6 +58,13 @@ export function trainSearchUrl(task){
   url.searchParams.set('travelMode','TRAIN');
   url.searchParams.set('currency','EUR');
   return url.toString();
+}
+
+// Retry only when stripping a city qualifier actually changes the link. Exact
+// station/airport identities and provider position IDs are never weakened.
+export function trainCityOnlyRetryUrl(task){
+  const primary=trainSearchUrl(task),retry=trainSearchUrl(task,{cityOnly:true});
+  return primary===retry?null:retry;
 }
 
 export function parseEuroAmount(value){
@@ -170,9 +178,9 @@ export function parseTrainCapture(capture,task){
 // A machine-imported price may be cached *only* when the final page retains
 // the precise origin, destination and date of the link RouteWise opened.
 // If Omio redirects and drops those fields, require traveler review instead.
-export function captureMatchesTrainSearch(capture,task){
+export function captureMatchesTrainSearch(capture,task,{openedUrl=''}={}){
   try{
-    const expected=new URL(trainSearchUrl(task));
+    const expected=new URL(expectedTrainSearchUrl(task,openedUrl));
     const actual=new URL(capture?.sourceUrl);
     // Omio's affiliate /links/ URL can redirect to a different results path.
     // Accept a redirect ONLY if the final HTTPS URL still proves the exact
@@ -186,6 +194,13 @@ export function captureMatchesTrainSearch(capture,task){
   }catch{return false;}
 }
 
+// Only the exact alternate URL generated for this task may change evidence
+// matching. The original task, date, endpoints and cache key stay unchanged.
+function expectedTrainSearchUrl(task,openedUrl){
+  const primary=trainSearchUrl(task),retry=trainCityOnlyRetryUrl(task);
+  return retry && openedUrl===retry?retry:primary;
+}
+
 // A redirect can remove Omio's dated search parameters while retaining the
 // correct search. This is deliberately *indicative-only*: RouteWise initiated
 // the exact dated link, and the page's selected weekday/month/day agrees.
@@ -194,7 +209,7 @@ export function captureMatchesTrainSearch(capture,task){
 export function automaticTrainSearchEvidence(capture,task,{openedUrl=''}={}) {
   let expected,actual;
   try {
-    expected=new URL(trainSearchUrl(task));
+    expected=new URL(expectedTrainSearchUrl(task,openedUrl));
     actual=new URL(capture?.sourceUrl);
   } catch {return null;}
   if(actual.protocol!=='https:' ||
@@ -218,8 +233,15 @@ export function automaticTrainSearchEvidence(capture,task,{openedUrl=''}={}) {
     const shown=actual.searchParams.get(field);
     if(shown!==null && shown!==expectedDate)return null;
   }
-  if((task?.leg||task)?.researchEndpoints && (!Array.isArray(capture?.journeys)||capture.cardSource!=='omio_result_cards'||!parseTrainCapture(capture,task).options.length))return null;
-  if(captureMatchesTrainSearch(capture,task))
+  const endpoints=(task?.leg||task)?.researchEndpoints;
+  if(endpoints){
+    if(!Array.isArray(capture?.journeys)||capture.cardSource!=='omio_result_cards')return null;
+    const options=parseTrainCapture(capture,task).options;
+    if(!options.length)return null;
+    if(expected.toString()!==trainSearchUrl(task) && !options.every(option=>
+      cityOnlyRetryEndpointEvidence(endpoints.from,option.fromStation)&&cityOnlyRetryEndpointEvidence(endpoints.to,option.toStation)))return null;
+  }
+  if(captureMatchesTrainSearch(capture,task,{openedUrl}))
     return {source:'dated_url',requestedDate:expectedDate,yearIndependentlyVerified:true};
   // The initial URL comes from chrome.tabs.create in RouteWise, not the site.
   if(openedUrl!==expected.toString() || !visibleDate ||

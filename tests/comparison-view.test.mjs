@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {visibleComparisonLimit,readableStay,comparisonRouteNodes,comparisonTitle} from '../comparison-view.mjs';
+import {visibleComparisonLimit,readableStay,comparisonRouteNodes,comparisonTitle,itinerarySelectionState} from '../comparison-view.mjs';
 const cities={BCN:'Barcelona',MAD:'Madrid',SPC:'La Palma',TFN:'Tenerife North',TFS:'Tenerife South'};
 const city=code=>cities[code]||code;
 const route={name:'Visit La Palma',primaryStay:{destination:'SPC'},legs:[{from:'BCN',to:'TFN',mode:'flight'},{from:'TFN',to:'SPC',mode:'flight'},{from:'SPC',to:'MAD',mode:'flight'}]};
@@ -29,6 +29,21 @@ test('final phase rerenders ranked cards and keeps selection in the existing rou
   assert.match(js,/renderDashboardProgress\(report,true\)/);
   assert.match(js,/workflowRunning=false;workflowStopRequested=false;[\s\S]*?render\(\);\n  }\n}\nasync function startRouteSearch/);
   assert.match(js,/data-choose-route/);assert.match(js,/selectedComparisonId=choose.dataset.chooseRoute;render\(\)/);
-  assert.match(js,/summary.complete&&!summary.conflict/);
+  assert.match(js,/const selection=selectionState\(comparison\)/);
+  assert.match(js,/if\(!selectionState\(row\).allowed\)\{render\(\);return;\}/);
   assert.match(js,/const displayed=displayedComparisons\(ranked\)/);
+});
+
+test('completed itineraries remain selectable after unrelated failures or a stopped batch',()=>{
+  const complete={route,selected:route.legs.map(()=>({costEur:45,kind:'flight_estimate'})),known:135,conflicts:0,deadline:{status:'meets'}};
+  for(const phase of ['complete','idle','paused','error']){
+    assert.equal(itinerarySelectionState(complete,{phase}).allowed,true);
+    assert.equal(itinerarySelectionState(complete,{phase,running:true}).allowed,false);
+  }
+  for(const phase of ['building','running'])assert.equal(itinerarySelectionState(complete,{phase}).allowed,false);
+  const incomplete={...complete,selected:[...complete.selected.slice(0,2),{costEur:null}]};
+  assert.match(itinerarySelectionState(incomplete,{phase:'paused'}).reason,/fares.*missing/);
+  assert.equal(itinerarySelectionState({...complete,conflicts:1},{phase:'complete'}).allowed,false);
+  assert.equal(itinerarySelectionState({...complete,deadline:{status:'conflict'}},{phase:'error'}).allowed,false);
+  assert.equal(itinerarySelectionState(null,{phase:'complete'}).allowed,false);
 });

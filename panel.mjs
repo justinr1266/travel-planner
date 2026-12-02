@@ -26,17 +26,17 @@ import {RESEARCH_CANDIDATE_LIMIT,RECOMMENDATION_LIMIT,searchBudget,pendingResear
 import {runMultimodalResearchQueue} from './multimodal-research-queue.mjs';
 import {buildResearchTasks} from './research-priority.mjs';
 import {excludeUnavailableFlightRoutes,hasNoFlightsResult} from './flight-availability.mjs';
-import {trainResearchTasks,trainResearchKey,trainSearchUrl,parseTrainCapture,checkedTrainQuote,automaticTrainSearchEvidence,indicativeTrainQuote,automaticTrainResearchTasks} from './train-research.mjs';
+import {trainResearchTasks,trainResearchKey,trainSearchUrl,trainCityOnlyRetryUrl,parseTrainCapture,checkedTrainQuote,automaticTrainSearchEvidence,indicativeTrainQuote,automaticTrainResearchTasks} from './train-research.mjs';
 import {waitForFlightResults} from './flight-import-readiness.mjs';
 import {waitForStableTrainResults} from './train-import-readiness.mjs';
 import {createResearchTabSession} from './research-tab-session.mjs';
 import {openItineraryBookingLinks} from './booking-links.mjs';
-import {openTrainResearchTab,readTrainResearchTab} from './train-tab-research.mjs';
+import {openTrainResearchTab,readTrainResearchTab,retryTrainHomepage} from './train-tab-research.mjs';
 import {openFlightResearchTab,researchTabsActive,normalizeResearchTabMode} from './research-tab-mode.mjs';
 import {createSerialWriter} from './serial-writer.mjs';
 import {workspaceMode,dashboardUrl,withWorkspaceLock,launchDashboard} from './workspace-session.mjs';
 import {providerProgress,dashboardBatchMessage} from './dashboard-progress.mjs';
-import {visibleComparisonLimit,readableStay,comparisonRouteNodes,comparisonTitle} from './comparison-view.mjs';
+import {visibleComparisonLimit,readableStay,comparisonRouteNodes,comparisonTitle,itinerarySelectionState} from './comparison-view.mjs';
 import {suggestedTransferTime,localTransitTimeToISO,validDatedTransitResult,routeTransferQuoteKey} from './google-ground-routes.mjs';
 import {ticketKey,pairedFlightLegs,pairContainingLeg,matchingTicketSelection,matchingTicketsForRoute,ticketsUsingLeg,replaceTicketsForPair,buildRoundTripTicket} from './roundtrip-tickets.mjs';
 
@@ -116,7 +116,7 @@ function renderDashboardProgress(report,final=false){
     $(mode+'ProgressText').textContent=active?`${active.leg.fromLabel||active.leg.from} → ${active.leg.toLabel||active.leg.to}`:review?`${review} need${review===1?'s':''} review`:total===0?'No searches needed':finished===total?'Searches processed':final?'Searches remaining':'Waiting for next search';
   }
   if(final)dashboardPhase(report.paused||report.stopped?'paused':'complete',dashboardBatchMessage(report));
-  else dashboardPhase('running',workflowStopRequested?'Finishing active searches…':report.paused?'Train review needed; finishing active searches.':'Live estimates update as results arrive.');
+  else dashboardPhase('running',workflowStopRequested?'Finishing active searches…':'Live estimates update as results arrive.');
 }
 arrangeDashboard();
 $('retryWorkspace').addEventListener('click',()=>window.location.reload());
@@ -154,6 +154,7 @@ let trainCapture = null;
 let trainTaskKey = null;
 let trainReviewTask = null;
 let trainResearchTabId = null;
+let researchReviewFailures=[];
 let trainImportBusy = false;
 let trainBatchBusy = false;
 let trainBatchStop = false;
@@ -272,6 +273,7 @@ function clearPriceImportSessionState() {
   broadCache = {};
   trainCache = {};
   trainCapture = null; trainTaskKey = null; trainReviewTask = null; trainResearchTabId = null;
+  setResearchReview([]);
   $('reviewTrainImport').hidden=true;if($('trainImport'))$('trainImport').hidden=true;
   flightTimes = {}; // Imported and manually checked flight times must not leak between tests.
   groundQuotes={}; // Transit estimates must not leak between price-import tests.
@@ -501,9 +503,10 @@ function connectionCardHtml(window,leg) {
   </section>`;
 }
 function comparisonLimit(){return visibleComparisonLimit(view.dashboard,document.body.dataset.researchPhase,RECOMMENDATION_LIMIT);}
+function selectionState(row){return itinerarySelectionState(row,{phase:document.body.dataset.researchPhase,running:workflowRunning||broadBatchRunning||broadImportBusy||trainBatchBusy||trainImportBusy});}
 function displayedComparisons(comparisons){
   const selected=view.dashboard&&selectedComparisonId?comparisons.find(row=>String(row.route.id)===selectedComparisonId):null;
-  if(selected)return [selected];
+  if(selected&&selectionState(selected).allowed)return [selected];
   if(selectedComparisonId)selectedComparisonId=null;
   return $('showAllRouteDetails').checked?comparisons:comparisons.slice(0,comparisonLimit());
 }
@@ -636,7 +639,8 @@ function render() {
     const warning=compact&&flag==='No known planning-buffer conflict'?'':flag;
     const warningText=[warning,assessment.assumedTransfers?(compact?'Estimated airport transfer':'assumed transfers'):'',assessment.stale?'Stale quotes':''].filter(Boolean).join(' · ');
     const selectedActions=compact&&selectedComparisonId===String(route.id)?`<div class="selected-itinerary-actions"><div class="selected-action-buttons"><button class="secondary" type="button" data-copy-itinerary="${escapeHtml(route.id)}">Copy travel plan</button><button class="primary" type="button" data-book-itinerary="${escapeHtml(route.id)}">Book now ↗</button></div><p class="helper">Opens provider searches and transfer directions. Confirm the selected times, fares and ticket conditions before booking.</p><p class="helper" role="status" data-book-feedback></p><p class="helper" role="status" data-copy-feedback></p><textarea class="copy-fallback" aria-label="Travel plan to copy manually" readonly hidden></textarea></div>`:'';
-    const selectionButton=compact&&['complete','idle'].includes(document.body.dataset.researchPhase)&&!workflowRunning&&!selectedComparisonId&&summary.complete&&!summary.conflict&&comparison.deadline?.status!=='conflict'?`<button class="primary choose-itinerary" type="button" data-choose-route="${escapeHtml(route.id)}">Choose this itinerary</button>`:'';
+    const selection=selectionState(comparison);
+    const selectionButton=compact&&!selectedComparisonId?(selection.allowed?`<button class="primary choose-itinerary" type="button" data-choose-route="${escapeHtml(route.id)}">Choose this itinerary</button>`:selection.reason?`<p class="helper">${escapeHtml(selection.reason)}</p>`:''):'';
     return `<details class="route ${summary.complete&&!summary.indicative&&!summary.conflict?'route-complete':''}" data-route-id="${escapeHtml(route.id)}" ${openRoutes.has(String(route.id))||selectedComparisonId===String(route.id)?'open':''}>
       <summary class="route-summary"><div class="route-head"><div class="route-title-block"><span class="route-kicker">${selectedComparisonId?'Selected itinerary':actualRank===1?'01 · Top ranked':String(actualRank).padStart(2,'0')} · ${escapeHtml(modeText)}</span><h3>${escapeHtml(displayTitle)}</h3></div><div class="route-cost">${totalLabel}<small>${totalSub}</small></div></div>
       ${compact?compactRoutePath(route):`<div class="route-path"><span>${escapeHtml(route.legs[0].fromKind==='airport'||route.legs[0].mode==='flight'?route.legs[0].from:route.legs[0].fromLabel||route.places?.[route.legs[0].from]||route.legs[0].from)}</span>${chips}</div>`}
@@ -826,16 +830,17 @@ async function attemptTrainSearch(task,{reuseTabId=null,reuseDocumentId=null,act
   $('reviewTrainImport').hidden=true;
   openTrainImport(task.key,{reveal:false});
   try{
-    const openedUrl=trainSearchUrl(task);
+    let openedUrl=trainSearchUrl(task);
     const navigationStarted=performance.now();
     const {tab,previousDocumentId}=await openTrainResearchTab(tabSession?.tabs||chrome.tabs,openedUrl,{reuseTabId,reuseDocumentId,active});
     if(!Number.isInteger(tab?.id))throw new Error('Chrome did not open the train search tab.');
     trainResearchTabId=tab.id;
     $('trainImportStatus').textContent='Waiting for Omio to load and for its journey list to stop changing (up to 90 seconds).';
     const readStarted=performance.now();
-    const wait=await waitForStableTrainResults({
+    let priorDocument=previousDocumentId;
+    const waitForResults=()=>waitForStableTrainResults({
       standard:trip.researchCaptureMode==='standard',
-      read:()=>readTrainResearchTab(chrome.tabs,tab.id,previousDocumentId,{allowPartial:trip.researchCaptureMode!=='standard'}),
+      read:()=>readTrainResearchTab(chrome.tabs,tab.id,priorDocument,{allowPartial:trip.researchCaptureMode!=='standard'}),
       task,
       // Fast-settle only when this capture could pass the same automatic
       // import checks below. An unresolved date or malformed fare may still load.
@@ -851,6 +856,17 @@ async function attemptTrainSearch(task,{reuseTabId=null,reuseDocumentId=null,act
         }
       }
     });
+    let wait=await waitForResults();
+    // A city-only fallback is a single retry of the same research key, not
+    // a new candidate or a new fare. Validate against the actual opened URL.
+    if(wait.status==='homepage_redirect'&&!trainBatchStop){
+      const retryUrl=trainCityOnlyRetryUrl(task);
+      if(await retryTrainHomepage(tabSession?.tabs||chrome.tabs,tab.id,wait.documentId,retryUrl,{active})){
+        priorDocument=wait.documentId;openedUrl=retryUrl;
+        $('trainImportStatus').textContent='Omio did not resolve the qualified location; retrying with city names only.';
+        wait=await waitForResults();
+      }
+    }
     if(wait.status==='stopped'){
       $('trainImportStatus').textContent='Train batch stopped. The current search tab remains open; no fare was saved.';
       return {ok:false,tabId:tab.id,error:'Stopped by user'};
@@ -863,35 +879,35 @@ async function attemptTrainSearch(task,{reuseTabId=null,reuseDocumentId=null,act
       // Results appeared but never stabilized; preserve them for an explicit
       // traveler review rather than discarding them after the timeout.
       displayTrainCapture(task,wait.capture);
-      $('trainImportStatus').textContent='Omio displayed journey prices but the list kept changing. Review the captured train, date and exact stations; then check the confirmation box and choose Cache indicative train quote. The batch is paused.';
+      $('trainImportStatus').textContent='Omio displayed journey prices but the list kept changing. Review the captured train, date and exact stations; then check the confirmation box and choose Cache indicative train quote.';
       return {ok:false,tabId:tab.id,error:'Prices need review'};
     }
     if(wait.status!=='ready'){
-      $('trainImportStatus').textContent='No readable Omio journey cards appeared within 90 seconds. The batch is paused. Finish loading the tab, then click Capture visible train results; no price was saved.';
+      $('trainImportStatus').textContent='No readable Omio journey cards appeared within 90 seconds. Finish loading the tab, then click Capture visible train results; no price was saved.';
       return {ok:false,tabId:tab.id,error:'Train results not ready'};
     }
     const reply=wait.capture;
     const parsed=parseTrainCapture(reply,task);
     if(reply.cardSource!=='omio_result_cards'){
       displayTrainCapture(task,reply);
-      $('trainImportStatus').textContent='This site did not expose supported Omio result cards. Review the original page, then capture/paste a journey and save it manually. The train queue is paused.';
+      $('trainImportStatus').textContent='This site did not expose supported Omio result cards. Review the original page, then capture/paste a journey and save it manually.';
       return {ok:false,tabId:tab.id,error:'Train result layout needs review'};
     }
     if(!parsed.options.length){
       displayTrainCapture(task,reply);
-      $('trainImportStatus').textContent=`Omio loaded ${parsed.journeyCardsSeen} journey(s), but none match both ${task.from} and ${task.to} with a readable EUR price and times. Do not import a journey outside the requested endpoints. The train queue is paused.`;
+      $('trainImportStatus').textContent=`Omio loaded ${parsed.journeyCardsSeen} journey(s), but none match both ${task.from} and ${task.to} with a readable EUR price and times. Do not import a journey outside the requested endpoints.`;
       return {ok:false,tabId:tab.id,error:'Different stations or no matching fares'};
     }
     const evidence=automaticTrainSearchEvidence(reply,task,{openedUrl});
     if(!evidence){
       displayTrainCapture(task,reply);
-      $('trainImportStatus').textContent=`Omio returned ${parsed.options.length} endpoint-matching fare(s), but the requested day could not be matched to the opened search. Check ${task.date} and both stations, then manually confirm and cache the quote. Batch paused.`;
+      $('trainImportStatus').textContent=`Omio returned ${parsed.options.length} endpoint-matching fare(s), but the requested day could not be matched to the opened search. Check ${task.date} and both stations, then manually confirm and cache the quote.`;
       return {ok:false,tabId:tab.id,error:'Provider search/date needs review'};
     }
     const timed=parsed.options.filter(option=>(option.stationMatch||option.endpointMatch)&&option.departureClock&&option.arrivalClock);
     if(!timed.length){
       displayTrainCapture(task,reply);
-      $('trainImportStatus').textContent='Omio journey times could not be verified. Review a specific train manually before saving. The queue is paused.';
+      $('trainImportStatus').textContent='Omio journey times could not be verified. Review a specific train manually before saving.';
       return {ok:false,tabId:tab.id,error:'Times need review'};
     }
     const saveStarted=performance.now();
@@ -905,8 +921,8 @@ async function attemptTrainSearch(task,{reuseTabId=null,reuseDocumentId=null,act
     return {ok:true,tabId:tab.id,documentId:reply.documentId,options:parsed.options.length,
       timing:{...wait.timing,tabRequestMs:readStarted-navigationStarted,saveMs:savedAt-saveStarted,renderMs:renderedAt-savedAt}};
   }catch(error){
-    $('trainImportStatus').textContent=`Train search: ${error.message}. Queue paused; no fare was saved.`;
-    return {ok:false,error:error.message};
+    $('trainImportStatus').textContent=`Train search: ${error.message}. No fare was saved.`;
+    return {ok:false,error:error.message,tabId:trainResearchTabId};
   }
 }
 async function openAndImportTrain(task,options={}){
@@ -916,8 +932,8 @@ async function openAndImportTrain(task,options={}){
     const result=await attemptTrainSearch(task,options);
     if(!result?.ok){
       // Keep the dashboard in view; review is available on explicit request.
-      $('reviewTrainImport').hidden=false;
-      trainEditor().hidden=false;
+      $('reviewTrainImport').hidden=Boolean(options.tabSession);
+      trainEditor().hidden=Boolean(options.tabSession);
     }
     return result;
   }finally{trainImportBusy=false;if(!trainBatchBusy)trainBatchStop=false;renderBroadResearch();renderTrainResearch();}
@@ -925,9 +941,11 @@ async function openAndImportTrain(task,options={}){
 async function importAllTrains({fromWorkflow=false}={}){
   if(trainBatchBusy||trainImportBusy||broadBatchRunning||broadImportBusy||(workflowRunning&&!fromWorkflow))return null;
   trainBatchBusy=true;trainBatchStop=false;renderBroadResearch();renderTrainResearch();
-  let success=0,needsReview=0,pausedTask=null;
+  let success=0;
+  const failures=[];
   let reuseTabId=null,reuseDocumentId=null;
   const tabSession=createResearchTabSession(chrome.tabs);
+  setResearchReview([]);
   const legacyPending=trainTasks().filter(t=>!trainCache[t.key]&&!automaticTrainResearchTasks([t]).length).length;
   const batch=pendingResearchBatch(automaticTrainResearchTasks(trainTasks()),t=>Boolean(trainCache[t.key]),trip.researchBudget);
   try{
@@ -936,18 +954,14 @@ async function importAllTrains({fromWorkflow=false}={}){
       status(`Researching train ${task.from} → ${task.to} on ${task.date}...`);
       const result=tabSession.record(await openAndImportTrain(task,{reuseTabId,reuseDocumentId,tabSession,active:researchTabsActive(trip.researchTabMode,'train',{otherProviderPending:false})}));
       if(result?.ok){success++;reuseTabId=result.tabId;reuseDocumentId=result.documentId;continue;}
-      needsReview++;
-      pausedTask=task;
-      // Do NOT silently jump to the next search when Omio is still loading,
-      // redirects away from the exact date, or requires manual review.
-      break;
+      failures.push({task:{...task,mode:'train'},error:result?.error||'Import unavailable',tabId:result?.tabId});
+      reuseTabId=null;reuseDocumentId=null;
     }
-    const summary=(pausedTask
-      ? `${success} train search(es) cached as indicative. Paused at ${pausedTask.from} → ${pausedTask.to} (${pausedTask.date}): ${trainBatchStop?'stopped by user':'results not ready or need review'}. The current tab is still open; capture/review this train before continuing. No unchecked fares recorded.`
-      : `${success} train search(es) cached as indicative; ${needsReview} need review${trainBatchStop?' (stopped early)':''}. No unchecked train fares were recorded.`)+(legacyPending?` ${legacyPending} legacy airport search(es) skipped; regenerate routes for city searches.`:'')+(batch.deferred?` ${batch.deferred} more search(es) deferred by the batch limit; run another batch to continue.`:'');
+    setResearchReview(failures);
+    const summary=`${success} train search(es) cached as indicative; ${failures.length} need review${trainBatchStop?' (stopped early)':''}. No unchecked train fares were recorded.`+(legacyPending?` ${legacyPending} legacy airport search(es) skipped; regenerate routes for city searches.`:'')+(batch.deferred?` ${batch.deferred} more search(es) deferred by the batch limit; run another batch to continue.`:'');
     status(summary);
     if(fromWorkflow)$('workflowStatus').textContent=summary;
-    return {success,needsReview,paused:Boolean(pausedTask),summary};
+    return {success,needsReview:failures.length,paused:false,summary};
   }finally{await tabSession.close();trainBatchBusy=false;trainBatchStop=false;renderBroadResearch();renderTrainResearch();}
 }
 
@@ -1187,6 +1201,37 @@ async function importAllMissingFlights({fromWorkflow=false}={}) {
   }
 }
 $('broadImportAll').addEventListener('click',()=>{void importAllMissingFlights();});
+// Review entries belong to the completed pass, not the fare cache. A failure
+// is not evidence of no service. Retrying a pass can retry unresolved keys.
+function setResearchReview(failures){
+  researchReviewFailures=failures;
+  const panel=$('researchReview');
+  panel.hidden=!failures.length;
+  panel.innerHTML=failures.length?`<details><summary>${failures.length} search${failures.length===1?'':'es'} needing review</summary>
+    <p class="helper">These searches could not be verified. Other searches continued; no unverified fare or no-service result was saved. Routes that depend on missing fares may be incomplete.</p>
+    ${failures.map(({task,error,tabId},i)=>`<div class="broad-task"><div><strong>${escapeHtml(task.mode==='train'?'Train':'Flight')} · ${escapeHtml(task.leg?.fromLabel||task.leg?.from||task.from)} → ${escapeHtml(task.leg?.toLabel||task.leg?.to||task.to)} · ${escapeHtml(task.leg?.date||task.date)}</strong><small>${escapeHtml(error)}</small></div><button class="secondary" type="button" data-research-review="${i}">${task.mode==='train'?'Review / import':Number.isInteger(tabId)?'Open review tab':'Review searches'} ↗</button></div>`).join('')}</details>`:'';
+}
+$('researchReview').addEventListener('click',async event=>{
+  const button=event.target.closest('[data-research-review]');
+  if(!button||workflowRunning||trainBatchBusy||trainImportBusy||broadBatchRunning||broadImportBusy)return;
+  const failure=researchReviewFailures[Number(button.dataset.researchReview)];
+  if(!failure)return;
+  const {task,tabId}=failure;
+  let tab=null;
+  if(Number.isInteger(tabId))try{tab=await chrome.tabs.get(tabId);}catch{/* closed */}
+  if(task.mode==='train'){
+    if(!trainTasks().some(t=>t.key===task.key)){status('This search no longer belongs to the current routes.');return;}
+    trainCapture=null;trainTaskKey=null;trainReviewTask=null;trainResearchTabId=null;
+    openTrainImport(task.key);
+    if(tab){trainResearchTabId=tab.id;$('trainImportStatus').textContent='The original research tab is available. Complete the exact train search there, then return and capture visible train results.';}
+    else $('trainImportStatus').textContent='The original research tab is closed. Open a new train search or paste a journey for manual review.';
+  }else if(!tab){
+    if(view.dashboard)$('dashboardAdvanced').open=true;
+    $('broadResearch').open=true;
+    $('broadResearch').scrollIntoView({block:'start'});
+  }
+  if(tab)try{await chrome.tabs.update(tab.id,{active:true});}catch{/* tab closed during review */}
+});
 // The primary and continuation controls share a single adaptive queue.
 function cachedResearchTask(task){return Boolean(task.mode==='flight'?broadCache[task.key]:trainCache[task.key]);}
 function renderResearchLog(decisions,deferred=[],elapsedMs=0){
@@ -1198,6 +1243,7 @@ function renderResearchLog(decisions,deferred=[],elapsedMs=0){
 async function runUnifiedResearch({generate=false}={}){
   if(!workspaceReady||!workspaceOwned||workspaceLaunching||workflowRunning||broadBatchRunning||broadImportBusy||trainBatchBusy||trainImportBusy||$('interpret').disabled||$('generate').disabled)return;
   workflowRunning=true;workflowStopRequested=false;
+  setResearchReview([]);
   const tabSession=createResearchTabSession(chrome.tabs);
   dashboardPhase('building',generate?'Finding promising route combinations…':'Preparing remaining searches…');
   $('findBestRoutes').disabled=true;
@@ -1233,14 +1279,15 @@ async function runUnifiedResearch({generate=false}={}){
         $('researchTrains').textContent=String(p.imported.train);
         const counts=`${p.attempted.flight} flight / ${p.attempted.train} train attempts · ${p.remaining.flight} flight / ${p.remaining.train} train pending · ${p.deferred.length} provisionally deferred`;
         const active=p.activeTasks.map(t=>`${t.mode==='flight'?'Google Flights':'Omio'}: ${t.leg.fromLabel||t.leg.from} → ${t.leg.toLabel||t.leg.to} (${t.leg.date})`);
-        const prefix=workflowStopRequested?'Stopping after active searches finish. ':p.paused?'Omio needs review; finishing active searches. ':'';
+        const prefix=workflowStopRequested?'Stopping after active searches finish. ':p.failures.length?`${p.failures.length} search(es) need review; continuing. `:'';
         $('workflowStatus').textContent=prefix+counts+(active.length?'\n'+active.join('\n'):'');
       }
     });
     renderDashboardProgress(report,true);
+    setResearchReview(report.failures);
     const remaining=report.remaining.flight+report.remaining.train;
     const summary=`${(report.elapsedMs/1000).toFixed(1)}s research · ${report.imported.flight} flight and ${report.imported.train} train searches imported (indicative); ${report.unavailable} exact no-options; ${report.failures.length} need review.`;
-    $('workflowStatus').textContent=summary+(report.stopped?' Stopped after active searches finished.':report.paused?' Paused for Omio review; check the open tab before continuing.':'')+(report.adaptiveStopped?' Adaptive first pass finished.':'')+(report.deferred.length?` ${report.deferred.length} lower-value search(es) provisionally deferred, not ruled out.`:'')+(remaining?` ${report.remaining.flight} flight and ${report.remaining.train} train searches remain. Continue research to include deferred searches without regenerating routes.`:' No automatic searches remain.')+' Rankings are provisional.';
+    $('workflowStatus').textContent=summary+(report.stopped?' Stopped after active searches finished.':report.failures.length?' Review unresolved searches below.':'')+(report.adaptiveStopped?' Adaptive first pass finished.':'')+(report.deferred.length?` ${report.deferred.length} lower-value search(es) provisionally deferred, not ruled out.`:'')+(remaining?` ${report.remaining.flight} flight and ${report.remaining.train} train searches remain. Continue research to include deferred searches without regenerating routes.`:' No automatic searches remain.')+' Rankings are provisional.';
     if(!view.dashboard&&!report.paused)$('routeResults').scrollIntoView({behavior:'smooth',block:'start'});
   }catch(error){
     $('workflowStatus').textContent=`Could not complete route research: ${error.message}. Completed imports remain cached.`;
@@ -1492,6 +1539,7 @@ async function resetTravelerTrip(newTrip=false){
     startDate:'',endDate:'',request:description};
   if(newTrip)trip.request='';
   routes=[]; sessionCleared=true;selectedComparisonId=null;
+  setResearchReview([]);
   $('showAllRouteDetails').checked=false;
   $('showDeveloperRouteDetails').checked=false;
   parsedPlan=null;parseWarnings=[];parseSource='';parsedRequest=''; // Keep diagnostics in developer console.
@@ -2051,7 +2099,7 @@ $('routes').addEventListener('click', async (event) => {
   if(bookButton){
     if(workflowRunning||selectedComparisonId!==bookButton.dataset.bookItinerary||bookButton.disabled)return;
     const row=rankedComparisons().find(r=>String(r.route.id)===bookButton.dataset.bookItinerary);
-    if(!row)return;
+    if(!selectionState(row).allowed){render();return;}
     const feedback=bookButton.closest('.selected-itinerary-actions').querySelector('[data-book-feedback]');
     bookButton.disabled=true;
     try{
@@ -2071,7 +2119,9 @@ $('routes').addEventListener('click', async (event) => {
     return;
   }
   const choose=event.target.closest('[data-choose-route]');
-  if(choose&&view.dashboard&&!workflowRunning&&['complete','idle'].includes(document.body.dataset.researchPhase)){
+  if(choose&&view.dashboard){
+    const row=rankedComparisons().find(r=>String(r.route.id)===choose.dataset.chooseRoute);
+    if(!selectionState(row).allowed){render();return;}
     selectedComparisonId=choose.dataset.chooseRoute;render();$('routeResults').scrollIntoView({block:'start'});return;
   }
   const importButton = event.target.closest('button[data-import-flight]');

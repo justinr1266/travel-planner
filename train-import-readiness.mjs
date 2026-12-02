@@ -69,7 +69,7 @@ export async function waitForStableTrainResults({
       if(homepageSince===null)homepageSince=now();
       homepageReads++;
       if(homepageReads>=stableReads&&now()-homepageSince>=reviewSettleMs)
-        return {status:'homepage_redirect',attempts};
+        return {status:'homepage_redirect',attempts,documentId:snapshot.documentId};
     }else{homepageSince=null;homepageReads=0;}
     if(snapshot?.ok&&snapshot.cardSource==='omio_result_cards'&&snapshot.journeys?.length)firstCardsAt??=now();
     const matching=Boolean(task&&snapshot?.cardSource==='omio_result_cards'&&matchingTrainJourneys(snapshot,task).length);

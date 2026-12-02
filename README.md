@@ -1,4 +1,14 @@
-# Waypoint v0.4.40 — Traveler time display
+# Waypoint v0.4.43 — Omio location compatibility & partial-result selection
+
+US city endpoints use city-only Omio terms; other cities retain country-qualified terms. A confirmed homepage redirect retries once with city-only terms if different, in the same untouched tab. The original research key, EUR requirement, date and endpoint validation remain in place. US station labels with explicit city and postal-state suffixes are recognized. No change to airport/station-specific terms, candidate limits or research budgets. Fully priced itineraries without known connection/deadline conflicts can be selected after paused or interrupted research, independent of failures on other routes. Incomplete routes explain why selection is unavailable.
+
+# Waypoint v0.4.42 — Non-blocking research review
+
+Unresolved flight or train searches are attempted once per pass, left uncached, and listed for review after the other eligible searches finish. Failed tabs are not reused or closed; successful tabs retain normal cleanup. Review links open the original tab where available, and train entries can be manually captured and confirmed using the existing editor. Continue research retries unresolved keys without repeating cached searches. The manual Stop control, validation, provider URLs, and budgets are unchanged. Review entries are session-only.
+
+# Waypoint v0.4.41 — Natural-language interpretation reliability
+
+City lookup prefers metropolitan records and known airport sizes, with international airport names as a fallback. Explicit airport codes and names remain supported. The parser handles maximizing-time phrasing and common city aliases. Set `GROQ_MODEL=openai/gpt-oss-120b` in `.env` to optionally test the larger model; the default remains unchanged.
 
 Itinerary times and copied travel plans use 12-hour local-time display. Research, stored fares and schedule calculations are unchanged; pricing remains EUR.
 

@@ -10,7 +10,7 @@ export function providerProgress(report,mode){
 export function dashboardBatchMessage(report){
   if(report.paused)return 'Research paused — review the train results to continue.';
   if(report.stopped)return 'Research stopped. Results collected so far are saved.';
-  if(report.failures.length)return 'Research finished with some searches needing review.';
+  if(report.failures.length)return `Research finished. ${report.failures.length} search${report.failures.length===1?' needs':'es need'} review; compare available routes below.`;
   if(report.remaining.flight+report.remaining.train)return 'First pass complete. More searches are available.';
   return 'Research complete. Compare your best routes.';
 }

@@ -1,3 +1,4 @@
+import {findExplicitPreferred,findExplicitEndpoints} from './location-resolver.mjs';
 import {itineraryPriceDisplay,legPriceDisplay,journeyTiming,sameAirportConnectionMinutes,compactCityLabel,displayClock} from './itinerary-display.mjs';
 import {readableStay} from './comparison-view.mjs';
 
@@ -6,10 +7,20 @@ export const MULTI_STAY_MESSAGE='Waypoint currently supports one required vacati
 // Conservative fallback for repeated explicit stay clauses. The AI marker also
 // catches phrasing outside this narrow pattern; optional alternatives are not stays.
 export function unsupportedTripMessage(request,plan){
-  if(plan?.hard_constraints?.some(s=>s.toLowerCase().startsWith(MULTI_STAY_MARKER.toLowerCase())))return MULTI_STAY_MESSAGE;
   const clauses=String(request||'').split(/[,;\n]|\bthen\b|\band\b(?=\s+(?:spend|stay)\b)/i);
   const mandatory=clauses.filter(s=>/\b(?:spend|stay)\b/i.test(s)&&/\b(?:in|at|on)\b/i.test(s)&&! /\b(?:optional(?:ly)?|maybe|if possible|either|or)\b/i.test(s));
-  return mandatory.length>=2?MULTI_STAY_MESSAGE:null;
+  if(mandatory.length>=2)return MULTI_STAY_MESSAGE;
+  if(plan?.hard_constraints?.some(s=>s.toLowerCase().startsWith(MULTI_STAY_MARKER.toLowerCase()))){
+    // Only suppress the marker for a simple explicit single-stay construction.
+    // Keep the model warning for any other wording, or additional stay clauses.
+    const text=String(request||'');
+    const endpoints=findExplicitEndpoints(text),preferred=findExplicitPreferred(text);
+    const single=/\bmaximi[sz](?:e|ing)\s+(?:(?:my|our|the)\s+)?time\s+(?:in|on|at)\s+[^,;]+?\s+before\s+(?:ending|arriving|returning|finishing)\s+(?:in|at|to)\s+/i.test(text);
+    const stayWords=text.match(/\b(?:spend(?:ing)?|stay(?:ing)?|visit(?:ing)?|nights?|days?\s+in|maximi[sz](?:e|ing))\b/gi)||[];
+    if(single&&stayWords.length===1&&endpoints.origin&&endpoints.destination&&preferred&&preferred.code!==endpoints.origin&&preferred.code!==endpoints.destination)return null;
+    return MULTI_STAY_MESSAGE;
+  }
+  return null;
 }
 const money=n=>new Intl.NumberFormat('en-IE',{style:'currency',currency:'EUR'}).format(n);
 export function itineraryText(row,city=code=>code){

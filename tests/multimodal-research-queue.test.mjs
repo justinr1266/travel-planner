@@ -58,11 +58,18 @@ test('exact no-options removes orphan rail tasks before another browser search',
     if(t.key===key(mad)){active=excludeUnavailableFlightRoutes(active,{[t.key]:{status:'no_flights',source:'google_flights_exact_search'}});return {ok:true,unavailable:true};}return {ok:true};}});
   assert.ok(!calls.includes(key(rail)));assert.equal(report.unavailable,1);
 });
-test('flight failure is not retried within the same batch; ambiguous train pauses with pending work',async()=>{
-  const done=new Set();const report=await runMultimodalResearchQueue({getContext:()=>({routes}),isCached:t=>done.has(t.key),importTask:async t=>{
-    if(t.key===key(direct))throw Error('capture failed');if(t.mode==='train')return {ok:false,error:'review Omio'};done.add(t.key);return {ok:true};}});
-  assert.equal(report.paused,true);assert.equal(report.failures.length,2);assert.equal(report.decisions.filter(d=>d.key===key(direct)).length,1);
-  assert.ok(report.remaining.train>0);assert.equal(report.decisions.at(-1).outcome,'needs-review');
+test('flight and train failures are deferred without retrying or preventing other imports',async()=>{
+  const done=new Set();const calls=[];const report=await runMultimodalResearchQueue({getContext:()=>({routes}),isCached:t=>done.has(t.key),importTask:async(t,options)=>{
+    calls.push({t,options});
+    if(t.key===key(direct))throw Error('capture failed');
+    if(t.key===key(rail))return {ok:false,error:'review Omio',tabId:22};
+    done.add(t.key);return {ok:true,tabId:t.mode==='flight'?7:23};}});
+  assert.equal(report.paused,false);assert.equal(report.failures.length,2);assert.equal(report.decisions.filter(d=>d.key===key(direct)).length,1);
+  assert.deepEqual(report.imported,{flight:2,train:1});assert.deepEqual(report.remaining,{flight:1,train:1});
+  assert.equal(report.failures.find(f=>f.task.mode==='train').tabId,22);
+  assert.equal(calls.length,5);assert.equal(report.unavailable,0);
+  const retried=await runMultimodalResearchQueue({getContext:()=>({routes}),isCached:t=>done.has(t.key),importTask:async t=>{done.add(t.key);return {ok:true};}});
+  assert.deepEqual(retried.imported,{flight:1,train:1});assert.deepEqual(retried.remaining,{flight:0,train:0});
 });
 test('stop completes current task and never starts another; resuming uses cache',async()=>{
   let stop=false;const done=new Set();const args={getContext:()=>({routes}),isCached:t=>done.has(t.key),shouldStop:()=>stop,importTask:async t=>{done.add(t.key);stop=true;return {ok:true};}};
@@ -133,11 +140,16 @@ test('parallel stop drains both active imports and continuation skips their cach
   const resumed=await runMultimodalResearchQueue({...b.args,shouldStop:()=>false,importTask:async task=>{assert.ok(!b.done.has(task.key));b.done.add(task.key);return {ok:true};}});
   assert.deepEqual(resumed.imported,{flight:2,train:1});
 });
-test('Omio review halts new dispatches on both providers and drains running flight',async()=>{
+test('Omio review leaves its tab available and both parallel workers continue',async()=>{
   const b=controlledBatch();const promise=runMultimodalResearchQueue(b.args);await turn();
-  b.finish('train',{ok:false,error:'review'});await turn();assert.equal(b.calls.length,2);assert.ok(b.progress.at(-1).paused);
-  b.finish('flight');const report=await promise;
-  assert.equal(report.paused,true);assert.equal(report.failures.length,1);assert.equal(report.imported.flight,1);assert.equal(report.decisions.length,2);
+  const failedKey=b.inFlight.get('train').task.key;
+  b.finish('train',{ok:false,error:'review'});await turn();
+  assert.equal(b.calls.length,3);assert.equal(b.progress.at(-1).paused,false);
+  assert.equal(b.calls[2].task.mode,'train');assert.equal(b.calls[2].options.reuseTabId,null);assert.equal(b.calls[2].options.reuseDocumentId,null);
+  b.finish('train');b.finish('flight');await turn();b.finish('flight');await turn();b.finish('flight');
+  const report=await promise;
+  assert.equal(report.paused,false);assert.equal(report.failures.length,1);assert.equal(report.failures[0].task.key,failedKey);assert.equal(report.failures[0].tabId,22);
+  assert.deepEqual(report.imported,{flight:3,train:1});assert.deepEqual(report.remaining,{flight:0,train:1});assert.equal(report.decisions.length,5);
 });
 test('parallel rescores after flight exclusion and never starts newly orphaned rail',async()=>{
   let current=routes;
@@ -160,4 +172,15 @@ test('parallel provider budgets count reservations and never double-dispatch sha
     assert.ok(!active.has(t.mode));active.add(t.mode);await turn();active.delete(t.mode);assert.ok(!done.has(t.key));done.add(t.key);return {ok:true};}});
   assert.deepEqual(report.attempted,{flight:12,train:12});assert.equal(done.size,24);
   assert.deepEqual(report.remaining,{flight:3,train:3});
+});
+
+test('failed reused train tab is abandoned for the next train, with prior document identity cleared',async()=>{
+  const many=[rail,otherRail,train('Barcelona','Seville')].map((leg,i)=>route(`rail${i}`,leg));
+  const done=new Set(),calls=[];
+  const report=await runMultimodalResearchQueue({getContext:()=>({routes:many}),isCached:t=>done.has(t.key),importTask:async(t,options)=>{
+    calls.push(options);if(calls.length===2)return {ok:false,error:'redirect',tabId:11};
+    done.add(t.key);return {ok:true,tabId:calls.length===1?11:12,documentId:`doc${calls.length}`};}});
+  assert.equal(calls[1].reuseTabId,11);assert.equal(calls[1].reuseDocumentId,'doc1');
+  assert.equal(calls[2].reuseTabId,null);assert.equal(calls[2].reuseDocumentId,null);
+  assert.equal(report.failures[0].tabId,11);assert.equal(report.imported.train,2);assert.equal(report.remaining.train,1);
 });

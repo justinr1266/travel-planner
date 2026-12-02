@@ -39,3 +39,9 @@ test('new trip and clipboard fallback reuse the existing owner and preserve cach
  assert.match(js,/resetTravelerTrip\(true\)/);assert.match(js,/if\(newTrip\)trip.request=''/);assert.match(js,/routes=\[\]; sessionCleared=true;selectedComparisonId=null/);
  assert.match(js,/navigator.clipboard.writeText\(text\)/);assert.match(js,/fallback.select\(\)/);assert.match(js,/selectedComparisonId!==exportButton.dataset.copyItinerary/);
 });
+
+test('explicit single preferred stay between endpoints does not trigger spurious model multi-stay marker',()=>{
+ const prompt='I want to go on a trip from denver starting on january 19, maximizing time in new york city before ending in boston on january 26';
+ assert.equal(unsupportedTripMessage(prompt,{hard_constraints:[MULTI_STAY_MARKER]}),null);
+ assert.match(unsupportedTripMessage('Start in Denver, spend 3 nights in Chicago, maximizing time in New York before ending in Boston',{hard_constraints:[MULTI_STAY_MARKER]}),/one required vacation destination/);
+});

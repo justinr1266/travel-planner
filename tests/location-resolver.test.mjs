@@ -115,3 +115,24 @@ test('size-only sync preserves catalog identity, coordinates and metro codes',()
  assert.equal(merged.length,current.length);
  assert.equal(current[0].length,7);
 });
+
+test('city resolution prioritizes airport size and international name without overriding explicit airports',()=>{
+ const records=[['BJC','Denver','US','Rocky Mountain Metropolitan Airport','airport'],['DEN','Denver','US','Denver International Airport','airport'],['JFK','New York','US','John F. Kennedy International Airport','airport'],['LGA','New York','US','LaGuardia Airport','airport'],['BOS','Boston','US','Boston Logan International Airport','airport']];
+ assert.equal(resolveLocation('Denver',{records}).code,'DEN');
+ assert.equal(resolveLocation('BJC',{records}).code,'BJC');
+ assert.equal(resolveLocation('Rocky Mountain Metropolitan Airport',{records}).code,'BJC');
+ assert.equal(resolveLocation('New York City',{records}).code,'JFK');
+ assert.equal(resolveLocation('NYC',{records}).code,'JFK');
+ const prompt='I want to go on a trip from denver starting on january 19, maximizing time in new york city before ending in boston on january 26';
+ assert.deepEqual(findExplicitEndpoints(prompt,{records}),{origin:'DEN',destination:'BOS'});
+ assert.equal(findExplicitPreferred(prompt,{records}).code,'JFK');
+ assert.equal(findExplicitPreferred('Spend as much time as possible in New York City',{records}).code,'JFK');
+ assert.ok(locationMentionedInText('Stay in NYC','JFK',{records}));
+});
+
+test('known large airport outranks smaller airport with international in its name',()=>{
+ const records=[['AAA','Sample','US','Sample International Airport','airport',0,0,'small_airport'],['BBB','Sample','US','Sample Airport','airport',0,0,'large_airport']];
+ assert.equal(resolveLocation('Sample',{records}).code,'BBB');
+ assert.equal(findExplicitEndpoints('Start in Sample',{records}).origin,'BBB');
+ assert.equal(findExplicitPreferred('Maximizing time in Sample',{records}).code,'BBB');
+});
