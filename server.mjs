@@ -1,6 +1,7 @@
 import http from 'node:http';
 import {handleGroundTransitRequest} from './google-ground-handler.mjs';
 import { TRIP_SCHEMA, validateTripPlan, normalizeTripWithDiagnostics } from './trip-parser.mjs';
+import { flightNetwork } from './flight-network.mjs';
 import { resolveSuggestedDestination, resolveLocation, catalogMetadata, LOCATION_RECORDS } from './location-resolver.mjs';
 import {loadTransitNetwork,discoverGroundEdges} from './gtfs-network.mjs';
 
@@ -15,7 +16,7 @@ const INSTRUCTIONS = `You are RouteWise Stage A: a travel-constraint extractor, 
 Return only strict JSON matching the schema. Do not search for flights, recommend cities, invent fares, or claim routes operate.
 Extract endpoints, desired vacation location or region, departure/return dates, fixed vs flexible constraints, bags, and preferences.
 
-Location rule: Understand arbitrary cities and regions worldwide. For origin, preferred and destination return a genuine three-letter IATA code when confident, otherwise return the city name, never invent a code. Do not limit choices to a small airport list. The local airport directory will resolve names and verify candidate codes.
+Location rule: Understand arbitrary cities and regions worldwide. For origin, preferred and destination return the city name when the traveler names a city; return a genuine three-letter IATA code when the traveler explicitly names an airport or code. Never invent a code. Do not limit choices to a small airport list. The local airport directory will resolve names and verify candidate codes.
 When the origin and end are the same, preserve both.
 A country or region WITHOUT a city (for example Sweden or Portugal) belongs in requested_regions. Use destination_search='region' and preferred=null. Do not invent Stockholm or Lisbon.
 'Any cool places' or 'anywhere' without a geographic restriction => destination_search='open', preferred=null.
@@ -31,7 +32,7 @@ Date rules:
 - Date fields use YYYY-MM-DD. Null only if genuinely unknown; do not discard dates explicitly present in the text.
 - Fixed dates use earliest=latest and fixed=true. A deadline uses arrive_latest and fixed_arrival=false.
 
-Never invent baggage dimensions, schedules, prices, minimum nights, flight availability, or unmentioned priorities. Use priority=unspecified when no objective is stated (the app defaults to Best Value). Requests balancing cheap transportation with time at a preferred destination use priority=balance. Explicitly maximizing destination time alone means priority=more_time_at_preferred. Preserve required vs optional choices in hard_constraints and soft_preferences. Output the schema fields exactly.`;
+Never invent baggage dimensions, schedules, prices, minimum nights, flight availability, or unmentioned priorities. Always return priority=balance. The traveler controls cost versus destination time with a slider; never infer or change its weight. Keep stated preferences in soft_preferences. Preserve required vs optional choices in hard_constraints and soft_preferences. Output the schema fields exactly.`;
 
 export async function parseWithGroq(request, {apiKey=API_KEY,model=MODEL,fetchImpl=fetch,referenceDate=new Date().toISOString().slice(0,10)}={}) {
   if (!apiKey) throw new Error('Local server has no GROQ_API_KEY. Add your key to .env and restart the server.');
@@ -162,7 +163,7 @@ export async function suggestConnectionsWithGroq(body,{apiKey=API_KEY,model=MODE
 The vacation destination is fixed: do not propose new destinations. Return up to 4 plausible airport hubs for each journey:
 - outbound: airports between START and PRIMARY DESTINATION.
 - inbound: airports between PRIMARY DESTINATION and FINAL ENDPOINT.
-The final endpoint is allowed as an outbound connection (e.g. Barcelona > Madrid > La Palma > Madrid).
+The final endpoint is allowed as an outbound connection before reaching the preferred destination.
 The initial origin is allowed as an inbound connection when meaningful.
 Consider regional feeder hubs near the primary destination as well as major transfer hubs near the start or finish, especially for islands or smaller airports. Prioritize plausible transfer hubs and geographic efficiency over obscure airports; do not invent service, dates, fares, transfers, or booking options.
 Exclude each journey's own start and endpoint from that journey's hubs. Provide code, actual airport city, country; use genuine IATA codes only when confident. Return fewer if uncertain.
@@ -214,7 +215,7 @@ export async function discoverGroundNetwork(body,{records=LOCATION_RECORDS,loadN
     .filter(l=>typeof l.from==='string'&&typeof l.to==='string'&&
       resolveLocation(l.from,{records})&&resolveLocation(l.to,{records})):[];
   const alternatives=discoverGroundEdges(snapshot,{origin:body.origin,preferred:body.preferred,
-    final:body.destination,flightLegs,records,max:80,date:body.departureDate||null});
+    final:body.destination,flightLegs,records,max:80,date:body.departureDate||null,corridorDiscovery:body.corridorDiscovery===true});
   return {alternatives,
     feeds:(snapshot.feeds||[]).map(({id,source,sourceUrl,attribution,validFrom,validTo})=>
       ({id,source,sourceUrl,attribution,validFrom,validTo})),
@@ -253,7 +254,7 @@ export function createServer({parseTrip=parseWithGroq,suggestDestinations=sugges
     }
     res.setHeader('Content-Type','application/json; charset=utf-8');
     if (req.url === '/health' && req.method === 'GET') {
-      res.writeHead(200); res.end(JSON.stringify({ok:true, model:MODEL,configured:Boolean(API_KEY)})); return;
+      res.writeHead(200); res.end(JSON.stringify({ok:true, model:MODEL,configured:Boolean(API_KEY),flightNetwork:flightNetwork.meta})); return;
     }
     if (!permitted) {res.writeHead(403);res.end(JSON.stringify({error:'Request must come from a permitted Chrome extension.'}));return;}
     if (!['/parse-trip','/suggest-destinations','/suggest-connections','/discover-ground'].includes(req.url)) {res.writeHead(404);res.end(JSON.stringify({error:'Not found.'}));return;}

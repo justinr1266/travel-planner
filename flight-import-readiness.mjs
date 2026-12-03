@@ -6,7 +6,7 @@ const AUTO_EMPTY_STABLE_MS=1600;
 // make an incomplete result set or a transient empty page ready sooner.
 export function flightReadiness({standard=false,onReady=()=>{}}={}) {
   let signature = null, since = null, emptySince = null, reads=0;
-  return (records, explicitEmpty, now) => {
+  return (records, explicitEmpty, now, coverage=null) => {
     if (!records.length && explicitEmpty) {
       emptySince ??= now;
     } else emptySince = null;
@@ -14,8 +14,8 @@ export function flightReadiness({standard=false,onReady=()=>{}}={}) {
     // The normalized opening tag contains every field used by the parser.
     // Ignore changes to raw accessibility prose and card display order, not
     // changes to price, timing, route, fare scope, or the set of journeys.
-    const nextSignature = priced ? JSON.stringify(records.map(record =>
-      record.snapshot.match(/^<li\b[^>]*>/i)?.[0]||record.snapshot).sort()) : null;
+    const nextSignature = priced ? JSON.stringify([coverage,records.map(record =>
+      record.snapshot.match(/^<li\b[^>]*>/i)?.[0]||record.snapshot).sort()]) : null;
     if (nextSignature === null || nextSignature !== signature) {
       signature = nextSignature;
       since = nextSignature === null ? null : now;
@@ -24,7 +24,8 @@ export function flightReadiness({standard=false,onReady=()=>{}}={}) {
     if (emptySince !== null && now - emptySince >= AUTO_EMPTY_STABLE_MS) return 'empty';
     // Give partially priced or unknown-arrival captures the slower window.
     const complete=records.every(record=>Number.isFinite(record.price)&&!record.snapshot.includes('data-routewise-arrival-offset="unknown"'));
-    const stableMs=standard||!complete?STANDARD_STABLE_MS:AUTO_STABLE_MS;
+    const thinOrPartial=coverage!==null&&(records.length<=2||coverage.rejected>0);
+    const stableMs=standard||!complete||thinOrPartial?STANDARD_STABLE_MS:AUTO_STABLE_MS;
     if (since !== null && now - since >= stableMs && reads>=4) {
       onReady(now-since);
       return 'priced';
@@ -39,7 +40,7 @@ export async function waitForFlightResults({read,expectedUrl,standard=false,
   now=()=>performance.now(),sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)),
   pollMs=250,navigationTimeoutMs=32000,resultTimeoutMs=30000}={}) {
   const started=now();
-  let firstDocumentAt=null,firstResultsAt=null,documentId=null,samples=0,finalStableMs=null;
+  let firstDocumentAt=null,firstResultsAt=null,documentId=null,samples=0,finalStableMs=null,lastCoverage=null;
   const reset=()=>flightReadiness({standard,onReady:ms=>{finalStableMs=ms;}});
   let readiness=reset();
   while(now() < (firstDocumentAt===null?started+navigationTimeoutMs:firstDocumentAt+resultTimeoutMs)) {
@@ -52,9 +53,13 @@ export async function waitForFlightResults({read,expectedUrl,standard=false,
       if(documentId!==snapshot.documentId){readiness=reset();documentId=snapshot.documentId;}
       samples++;
       if(snapshot.records.some(record=>Number.isFinite(record.price)))firstResultsAt??=t;
-      const ready=readiness(snapshot.records,snapshot.explicitEmpty===true,t);
+      const coverage=Number.isInteger(snapshot.observedCards)&&Number.isInteger(snapshot.rejectedCards)?
+        {observed:snapshot.observedCards,rejected:snapshot.rejectedCards}:null;
+      lastCoverage=coverage;
+      const ready=readiness(snapshot.records,snapshot.explicitEmpty===true,t,coverage);
       const timing={documentWaitMs:firstDocumentAt-started,firstResultsMs:firstResultsAt===null?null:firstResultsAt-firstDocumentAt,
-        observationMs:firstResultsAt===null?null:t-firstResultsAt,finalStableMs,samples};
+        observationMs:firstResultsAt===null?null:t-firstResultsAt,finalStableMs,samples,
+        ...(coverage?{observedCards:coverage.observed,rejectedCards:coverage.rejected,capturedCards:snapshot.records.length}:{})};
       if(ready==='empty')return {ok:true,unavailable:true,evidence:'explicit_no_matching_options',sourceUrl:snapshot.sourceUrl,timing};
       if(ready==='priced'&&snapshot.capture?.text&&sameExactGoogleFlightsSearch(snapshot.capture.sourceUrl,expectedUrl))
         return {ok:true,capture:snapshot.capture,timing};
@@ -65,5 +70,5 @@ export async function waitForFlightResults({read,expectedUrl,standard=false,
     }
     await sleep(pollMs);
   }
-  return {ok:false,error:firstDocumentAt===null?'Google Flights did not become available.':'No stable priced flight cards appeared within 30 seconds.'};
+  return {ok:false,error:firstDocumentAt===null?'Google Flights did not become available.':'No stable priced flight cards appeared within 30 seconds.'+(lastCoverage?` Observed ${lastCoverage.observed} flight-shaped cards; ${lastCoverage.rejected} could not be parsed.`:'')};
 }

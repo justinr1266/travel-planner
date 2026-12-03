@@ -2,13 +2,31 @@
 // station searches keep the previous strict behavior. A nearby station
 // can be a partial journey, never proof of reaching the airport.
 import {fold,LOCATION_RECORDS,countryName} from './location-resolver.mjs';
+// Airport directories sometimes join multiple municipality names with a
+// slash. For a provider city search, use the first municipality when all
+// components look like place names. Never rewrite the internal identity.
+export function omioCityName(endpoint){
+  // Strip comma-delimited administrative labels, but retain a geographic
+  // qualifier in parentheses (it may distinguish two different cities).
+  const city=String(endpoint?.city||'').split(',')[0].trim();
+  const parts=city.split('/').map(part=>part.trim());
+  if(parts.length>1&&parts.every(part=>/^[\p{L}][\p{L}\p{M} .’'()-]*$/u.test(part)))return parts[0];
+  return city;
+}
 const cityCountries=new Map();
-for(const row of LOCATION_RECORDS){const city=fold(String(row[1]||'').replace(/\s*\([^)]*\)\s*$/,''));if(!city)continue;
-  if(!cityCountries.has(city))cityCountries.set(city,new Set());cityCountries.get(city).add(row[2]);}
+for(const row of LOCATION_RECORDS){
+  const city=fold(omioCityName({city:row[1]}).replace(/\s*\([^)]*\)\s*$/,''));if(!city)continue;
+  if(!cityCountries.has(city))cityCountries.set(city,new Set());cityCountries.get(city).add(row[2]);
+}
+const longerCityNames=new Map();
+function hasLongerCitySuffix(stem,city){
+  if(!longerCityNames.has(city))longerCityNames.set(city,[...cityCountries.keys()].filter(other=>other!==city&&other.endsWith(' '+city)));
+  return longerCityNames.get(city).some(other=>stem===other||stem.endsWith(' '+other));
+}
 export function matchesTrainEndpoint(value,endpoint,legacyLabel){
   const label=fold(value);if(!label)return false;
   if(!endpoint){const old=v=>String(v||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();return old(value)===old(legacyLabel);}
-  const city=fold(endpoint.city),country=fold(countryName(endpoint.country));
+  const city=fold(omioCityName(endpoint)),country=fold(countryName(endpoint.country));
   if(endpoint.kind==='city'){
     if(!city)return false;
     // Match a full city token at the beginning/end or in parentheses, not
@@ -19,7 +37,19 @@ export function matchesTrainEndpoint(value,endpoint,legacyLabel){
     // Omio US cards can use 'Penn Station, New York, NY'. Match the
     // city field exactly, only with an explicit US postal-state suffix.
     const usStation=endpoint.country==='US'&&parts.length>=3&&usStates.test(parts.at(-1));
-    const cityMatch=usStation?parts.at(-2)===city:label===city||label.startsWith(city+' ')||label.endsWith(' '+city);
+    // A compound station name can place the city before the station suffix,
+    // e.g. a hyphenated local prefix. Strip only explicit station suffixes;
+    // never accept a substring of another known city (York / New York).
+    const stationStem=label.replace(/ (?:railway station|train station|station)$/,'');
+    const suffixCity=stationStem!==label&&stationStem.endsWith(' '+city)&&
+      !hasLongerCitySuffix(stationStem,city);
+    // Some station names abbreviate a city's geographic qualifier in
+    // parentheses: Frankfurt am Main / Frankfurt (Main) Hbf. Require the
+    // complete qualifier, not merely the shared first city token.
+    const qualified=city.match(/^(.+) (?:am|an der|an den|an dem) (.+)$/);
+    const stationQualifier=String(value||'').match(/^(.+?)\s*\(([^)]+)\)(?:\s|$)/);
+    const qualifierMatch=Boolean(qualified&&stationQualifier&&fold(stationQualifier[1])===qualified[1]&&fold(stationQualifier[2])===qualified[2]);
+    const cityMatch=usStation?parts.at(-2)===city:label===city||label.startsWith(city+' ')||label.endsWith(' '+city)||suffixCity||qualifierMatch;
     if(!cityMatch)return false;
     // A distinct station label plus the country-qualified opened search is
     // sufficient for an indicative quote, but an ambiguous bare city is not.
@@ -77,7 +107,7 @@ export function matchesTrainJourney(journey,task){return Boolean(trainJourneyMat
 // retains country-specific evidence.
 export function cityOnlyRetryEndpointEvidence(endpoint,label){
   if(endpoint?.kind!=='city'||endpoint.country==='US'||endpoint.omioPositionId)return true;
-  const city=fold(endpoint.city),country=fold(countryName(endpoint.country));
+  const city=fold(omioCityName(endpoint)),country=fold(countryName(endpoint.country));
   if((cityCountries.get(city)?.size||0)<=1)return true;
   return Boolean(country&&fold(label).endsWith(' '+country));
 }

@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {inflateRawSync} from 'node:zlib';
-import {LOCATION_RECORDS,fold} from './location-resolver.mjs';
+import {LOCATION_RECORDS,fold,sameMetroArea,baseMunicipality} from './location-resolver.mjs';
 
 const MAX_ZIP_BYTES=75*1024*1024, MAX_UNCOMPRESSED=140*1024*1024;
 export const NETWORK_FILE=fileURLToPath(new URL('./data/transit-network.json',import.meta.url));
@@ -263,39 +263,61 @@ export function timetableForEdge(edge,feed,date){
     {status:'not_scheduled',reason:'No matching scheduled GTFS trip on this date in the imported feed'};
 }
 
-export function discoverGroundEdges(snapshot,{origin,preferred,final,flightLegs=[],records=LOCATION_RECORDS,max=18,date=null}={}){
+export function discoverGroundEdges(snapshot,{origin,preferred,final,flightLegs=[],records=LOCATION_RECORDS,max=18,date=null,corridorDiscovery=false}={}){
   if(!snapshot?.edges?.length)return [];
   const required=new Set([origin,preferred,final].filter(Boolean));
   for(const leg of flightLegs){required.add(leg.from);required.add(leg.to);}
-  const stopCodes=new Map();
-  const airportFor=stop=>{
-    if(!stopCodes.has(stop.id))stopCodes.set(stop.id,nearestAirport(stop,records));
-    return stopCodes.get(stop.id);
+  const stopCodes=new Map(),byCode=new Map(records.map(r=>[r[0],r]));
+  const flightPairs=new Set(flightLegs.map(l=>`${l.from}|${l.to}`));
+  const directPairs=new Set([`${origin}|${preferred}`,`${preferred}|${final}`]);
+  const airportFor=(stop,feedId,rail)=>{
+    // Stop IDs are feed-local. A station can serve a reviewed metro even if
+    // its closest airport is another airport in that same metropolitan area.
+    const key=JSON.stringify([feedId,stop.id,stop.lat,stop.lon,rail]);
+    if(!stopCodes.has(key)){
+      const nearest=nearestAirport(stop,records),row=byCode.get(nearest);
+      const matches=new Set(nearest?[nearest]:[]);
+      if(rail&&corridorDiscovery){
+        const name=fold(stop.name);
+        for(const code of required){
+          const r=byCode.get(code);
+          if(!r||r[4]!=='airport')continue;
+          const aliases=[fold(baseMunicipality(r)),fold(r[8])].filter(n=>n.length>=3);
+          const named=aliases.some(n=>name===n||name.startsWith(n+' '));
+          const nearby=[r[5],r[6],stop.lat,stop.lon].every(Number.isFinite)&&km(stop,{lat:r[5],lon:r[6]})<=100;
+          if(sameMetroArea(row,r)||(named&&nearby))matches.add(code);
+        }
+      }
+      stopCodes.set(key,[...matches]);
+    }
+    return stopCodes.get(key);
   };
   const candidates=[];const seen=new Set();
   for(const edge of snapshot.edges){
     if(!['train','bus','ferry'].includes(edge.mode))continue;
-    const fromAirport=airportFor(edge.from),toAirport=airportFor(edge.to);
-    if(!fromAirport||!toAirport||fromAirport===toAirport||!required.has(fromAirport))continue;
-    // Allow any outbound city reachable from the starting city, or a known
-    // existing flight leg: don't invent service to a country from a name alone.
-    if(!required.has(toAirport)&&fromAirport!==origin)continue;
-    const signature=`${edge.mode}|${fromAirport}|${toAirport}`;
-    if(seen.has(signature))continue;
-    seen.add(signature);
+    const rail=edge.mode==='train'&&corridorDiscovery;
     const feed=snapshot.feeds?.find(f=>f.id===edge.feedId)||{};
-    const timetable=timetableForEdge(edge,feed,date);
+    // For rail discovery, the requested date may be outside a rolling feed
+    // or may belong to the other half of the trip. Keep positive patterns;
+    // Omio, not this snapshot, validates actual dates and availability.
+    const timetable=timetableForEdge(edge,feed,rail?null:date);
     if(timetable.status==='not_scheduled')continue;
-    candidates.push({mode:edge.mode,fromAirport,toAirport,
-      fromStop:{...edge.from},toStop:{...edge.to},feedId:edge.feedId,source:feed.source||'GTFS feed',
-      attribution:feed.attribution||'',sourceUrl:feed.sourceUrl||'',validFrom:feed.validFrom||null,validTo:feed.validTo||null,
-      evidence:timetable.status==='scheduled'?'gtfs_scheduled':'gtfs_trip_pattern',dateVerified:timetable.status==='scheduled',timetable});
-    // Scan the complete imported snapshot before choosing the best edges.
-    // Stopping early biased results toward the first GTFS trip/station rows.
+    for(const fromAirport of airportFor(edge.from,edge.feedId,rail))for(const toAirport of airportFor(edge.to,edge.feedId,rail)){
+      if(!fromAirport||!toAirport||fromAirport===toAirport||!required.has(fromAirport))continue;
+      if(rail&&sameMetroArea(byCode.get(fromAirport),byCode.get(toAirport)))continue;
+      if(!required.has(toAirport)&&fromAirport!==origin)continue;
+      const signature=`${edge.mode}|${fromAirport}|${toAirport}`;
+      if(seen.has(signature))continue;
+      seen.add(signature);
+      candidates.push({mode:edge.mode,fromAirport,toAirport,
+        fromStop:{...edge.from},toStop:{...edge.to},feedId:edge.feedId,source:feed.source||'GTFS feed',
+        attribution:feed.attribution||'',sourceUrl:feed.sourceUrl||'',validFrom:feed.validFrom||null,validTo:feed.validTo||null,
+        evidence:timetable.status==='scheduled'?'gtfs_scheduled':'gtfs_trip_pattern',dateVerified:timetable.status==='scheduled',timetable});
+    }
   }
-  // Prefer a verified ground segment that replaces a proposed flight,
-  // especially when an existing candidate already visits its arrival city.
-  candidates.sort((a,b)=>(Number(b.dateVerified)-Number(a.dateVerified)) ||
+  const pair=e=>`${e.fromAirport}|${e.toAirport}`;
+  candidates.sort((a,b)=>(corridorDiscovery?Number(directPairs.has(pair(b)))-Number(directPairs.has(pair(a)))||Number(flightPairs.has(pair(b)))-Number(flightPairs.has(pair(a))):0)||
+    (Number(b.dateVerified)-Number(a.dateVerified)) ||
     (Number(b.toAirport===final)-Number(a.toAirport===final)) ||
     (Number(required.has(b.toAirport))-Number(required.has(a.toAirport))) ||
     (Number(b.mode==='train')-Number(a.mode==='train')) ||

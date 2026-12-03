@@ -15,6 +15,11 @@ export function buildResearchTasks(routes){
     const keys=new Set((route.legs||[]).map(l=>researchKey(l)||trainResearchKey(l)).filter(Boolean));
     for(const key of keys)byKey.get(key)?.routeIds.push(route.id);
   }
+  for(const task of byKey.values())if(task.mode==='train'){
+    const legs=routes.filter(r=>task.routeIds.includes(r.id)).flatMap(r=>r.legs.filter(l=>trainResearchKey(l)===task.key));
+    if(legs.some(l=>l.corridorEvidence==='gtfs_corridor'||l.directTripCorridor))task.railConfidence='priority';
+    else if(legs.length&&legs.every(l=>l.corridorEvidence==='geographic_plausibility'&&!l.directTripCorridor))task.railConfidence='speculative';
+  }
   return [...byKey.values()];
 }
 
@@ -26,6 +31,7 @@ export function rankResearchTasks({routes,tasks=buildResearchTasks(routes),compa
   const baseline=routes.find(r=>r.legs.length&&r.legs.every(l=>l.mode==='flight'))||
     routes.find(r=>r.legs.some(l=>l.mode==='train')&&r.legs.every(l=>l.mode==='train'||l.mode==='transfer'));
   const rows=new Map(comparisons.map(r=>[r.routeId,r]));
+  const routeById=new Map(routes.map(r=>[r.id,r]));
   const benchmark=Math.min(...comparisons.filter(r=>r.complete&&Number.isFinite(r.total)&&r.total>0).map(r=>r.total));
   const remaining=new Map();
   for(const t of pending)for(const id of t.routeIds)remaining.set(id,(remaining.get(id)||0)+1);
@@ -45,11 +51,17 @@ export function rankResearchTasks({routes,tasks=buildResearchTasks(routes),compa
         if(row.conflicts)improvement*=.5;
       }
       const factors={improvement,completion,baseline:Number(id===baseline?.id),dependencies};
-      const score=Object.entries(factors).reduce((sum,[key,value])=>sum+value*RESEARCH_WEIGHTS[key],0);
+      const candidate=routeById.get(id);
+      // Small positive-only ordering signal. A published corridor or flight
+      // network path is not a dated schedule, and missing evidence is neutral.
+      // Protect direct alternate airports as an inexpensive baseline check.
+      const evidence=Number(Boolean(candidate?.airportAlternative||candidate?.flightNetworkEvidence?.connections?.length||candidate?.networkEvidence?.kind==='gtfs_corridor'));
+      const score=Object.entries(factors).reduce((sum,[key,value])=>sum+value*RESEARCH_WEIGHTS[key],0)*.95+5*evidence;
+      factors.evidence=evidence;
       return {id,score,factors};
     }).sort((a,b)=>b.score-a.score||lexical(a.id,b.id));
     const best=candidates[0];
     return {...task,baseline:base,score:best?.score||0,factors:best?.factors||{},bestRouteId:best?.id,
-      reason:base?'Establish baseline':best?.factors.completion===1?'Complete remaining provider research':'Compare alternative routes'};
-  }).sort((a,b)=>Number(b.baseline)-Number(a.baseline)||b.score-a.score||lexical(a.key,b.key));
+      reason:base?'Establish baseline':task.railConfidence==='priority'?'Direct or published rail corridor':best?.factors.completion===1?'Complete remaining provider research':'Compare alternative routes'};
+  }).sort((a,b)=>Number(b.baseline)-Number(a.baseline)||Number(b.railConfidence==='priority')-Number(a.railConfidence==='priority')||b.score-a.score||lexical(a.key,b.key));
 }

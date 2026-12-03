@@ -207,3 +207,10 @@ test('Omio document identity change resets the partial-load observation',async()
     read:async()=>page([journey()],{documentId:clock.time()<500?'first':'second',readyState:'interactive',tabComplete:false}),canFastSettle:()=>true});
   assert.equal(result.status,'ready');assert.equal(clock.time(),1500);
 });
+
+test('stable observed but unpriced cards reach manual review, never no-service or ready import',async()=>{
+  const clock=fakeClock();
+  const snapshot=page([],{documentId:'new',observedCards:[{...journey(),priceText:'¥7000'}]});
+  const result=await waitForStableTrainResults({read:async()=>snapshot,now:clock.now,sleep:clock.sleep,timeoutMs:15000,pollMs:500,reviewSettleMs:8000,canFastSettle:()=>false});
+  assert.equal(result.status,'review');assert.ok(clock.time()>=8000&&clock.time()<15000);assert.equal(result.capture.observedCards[0].priceText,'¥7000');
+});

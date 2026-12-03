@@ -1,3 +1,10 @@
+import { normalizeTimeWeight } from './itinerary-recommendations.mjs';
+
+// One traveler-controlled objective; legacy saved goals cannot change the slider.
+export function balancePreferences(trip = {}) {
+  return { goal: 'balance', timeWeight: String(normalizeTimeWeight(trip.timeWeight)) };
+}
+
 // Map a reviewed AI interpretation onto existing form values without inventing missing fields.
 export function applyPlanToForm(plan, currentTrip, currentBag) {
   const trip = { ...currentTrip };
@@ -13,9 +20,8 @@ export function applyPlanToForm(plan, currentTrip, currentBag) {
   if (plan.preferred !== null) trip.preferred = plan.preferred;
   else trip.preferred = ''; // Never retain a prior trip's destination when AI cannot ground this one.
   trip.requestedRegion = plan.requested_regions[0] || '';
-  // Default to Best Value while preserving explicitly selected goals.
-  if (plan.priority && plan.priority !== 'unspecified') trip.goal = plan.priority;
-  else trip.goal = trip.goal || 'balance';
+  // The traveler controls the slider. AI interpretation never overrides it.
+  Object.assign(trip, balancePreferences(currentTrip));
   trip.arrivalRule = plan.fixed_arrival === true ? 'fixed' : 'by';
   if (plan.depart_earliest !== null) trip.startDate = plan.depart_earliest;
   else retained.push('departure date');

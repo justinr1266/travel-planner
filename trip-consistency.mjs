@@ -2,7 +2,7 @@
 // No country-specific destinations: every explicit place is resolved through
 // the same airport directory as Stage A. This never invents a different place.
 import {unsupportedTripMessage} from './demo-polish.mjs';
-import { findExplicitPreferred, resolveLocation, LOCATION_RECORDS } from './location-resolver.mjs';
+import { findExplicitPreferred, findExplicitEndpoints, resolveLocation, LOCATION_RECORDS, sameMetroArea } from './location-resolver.mjs';
 
 export function protectReviewedTrip(form, {parsedPlan=null,parsedRequest='',records=LOCATION_RECORDS}={}) {
   const trip={...form};
@@ -13,6 +13,17 @@ export function protectReviewedTrip(form, {parsedPlan=null,parsedRequest='',reco
   if (!request || !parsedRequest || request!==parsedRequest.trim())
     return {trip,notices,error:null};
 
+  // Explicit endpoint airport codes/names remain fixed while a current
+  // request is active. City-level manual choices remain editable.
+  const endpoints=findExplicitEndpoints(request,{records,details:true});
+  for(const field of ['origin','destination']){
+    const hit=endpoints[field];
+    if(hit&&!hit.cityScoped&&trip[field]!==hit.code){
+      notices.push(`Corrected ${field} to ${hit.code} because your request specifies that airport.`);
+      trip[field]=hit.code;
+    }
+  }
+
   // A named vacation destination in the traveler's actual text outranks a
   // hallucinated IATA code or a stale selection left over from another trip.
   // Never override a country-level or open-ended discovery request.
@@ -21,7 +32,11 @@ export function protectReviewedTrip(form, {parsedPlan=null,parsedRequest='',reco
     const end=resolveLocation(trip.destination,{records});
     const country=start && end && start.country===end.country ? start.country : null;
     const explicit=findExplicitPreferred(request,{records,country});
-    if (explicit && trip.preferred!==explicit.code) {
+    const reviewed=resolveLocation(trip.preferred,{records});
+    const named=explicit&&resolveLocation(explicit.code,{records});
+    const sameReviewedCity=explicit?.cityScoped&&reviewed?.kind==='airport'&&named?.kind==='airport'&&
+      sameMetroArea(records.find(r=>r[0]===reviewed.code),records.find(r=>r[0]===named.code));
+    if (explicit && trip.preferred!==explicit.code && !sameReviewedCity) {
       notices.push(`Corrected primary destination from ${trip.preferred||'(none)'} to ${explicit.code} because your request says "${explicit.evidence}".`);
       trip.preferred=explicit.code;
     }

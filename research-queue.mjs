@@ -45,8 +45,7 @@ export async function runFlightImportQueue(tasks, {
       else report.imported++;
       if (Number.isInteger(outcome.tabId)) reusableTabId=outcome.tabId;
     } else {
-      // Keep a failed Google Flights tab available for manual review; begin
-      // a fresh tab for the next task instead of navigating it away.
+      // Begin a fresh tab for the next task; failed searches can be reopened.
       report.failures.push({task,error:String(outcome?.error || 'Import unavailable')});
       reusableTabId=null;
     }

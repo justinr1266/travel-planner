@@ -104,7 +104,7 @@ test('invalid country/region lists are rejected', () => {
   assert.throws(()=>validateTripPlan({...plan(),requested_regions:['']}),/regions/);
 });
 
-test('Explicit maximum destination time and exact on-date survive AI misclassification', async () => {
+test('Exact on-date survives AI misclassification without changing the balance objective', async () => {
   const request = "I'm starting in Barcelona and want to visit La Palma, spending as much time as possible there, before ending in Madrid on January 18, 2027. I want to leave Barcelona January 11.";
   const wrongAI=plan();
   wrongAI.depart_earliest='2027-01-11';wrongAI.depart_latest='2027-01-11';
@@ -112,11 +112,12 @@ test('Explicit maximum destination time and exact on-date survive AI misclassifi
   wrongAI.fixed_arrival=false;wrongAI.priority='unspecified';
   const fetchImpl=async()=>({ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content:JSON.stringify(wrongAI)}}]})});
   const {plan:extracted}=await parseWithGroq(request,{apiKey:'test-key',fetchImpl});
-  assert.equal(extracted.priority,'more_time_at_preferred');
+  assert.equal(extracted.priority,'balance');
   assert.equal(extracted.fixed_arrival,true);
   assert.equal(extracted.arrive_earliest,'2027-01-18');
   const applied=applyPlanToForm(extracted,{origin:'BCN',preferred:'SPC',destination:'MAD',requestedRegion:'Canary Islands',goal:'balance',arrivalRule:'by'},{});
-  assert.equal(applied.trip.goal,'more_time_at_preferred');
+  assert.equal(applied.trip.goal,'balance');
+  assert.equal(applied.trip.timeWeight,'50');
   assert.equal(applied.trip.arrivalRule,'fixed');
 });
 
@@ -129,11 +130,12 @@ test('A true by-date deadline remains flexible',async()=>{
   assert.equal(extracted.arrive_earliest,null);
 });
 
-test('Unspecified priority preserves a deliberate user goal',()=>{
+test('Unspecified priority migrates a legacy goal without changing the saved slider',()=>{
   const p=plan();p.priority='unspecified';
-  const previous={origin:'BCN',preferred:'SPC',destination:'MAD',goal:'lowest_cost',arrivalRule:'fixed'};
+  const previous={origin:'BCN',preferred:'SPC',destination:'MAD',goal:'lowest_cost',timeWeight:'25',arrivalRule:'fixed'};
   const applied=applyPlanToForm(p,previous,{});
-  assert.equal(applied.trip.goal,'lowest_cost');
+  assert.equal(applied.trip.goal,'balance');
+  assert.equal(applied.trip.timeWeight,'25');
   assert.equal(applied.trip.arrivalRule,'by');
 });
 

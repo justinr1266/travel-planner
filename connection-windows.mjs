@@ -1,3 +1,4 @@
+import {primaryStayLegIndices} from './stay-boundaries.mjs';
 // Ground-to-flight connection windows, based on published GTFS ground times
 // and optionally user-saved flight departure times. No live flight inventory.
 // Wall-clock arithmetic is only compared when both times share an IANA zone.
@@ -60,6 +61,7 @@ export function connectionWindows(route,offers={}, {bufferMinutes=DEFAULT_CONNEC
   if(!validBuffer(bufferMinutes)) throw new Error('Connection buffer must be 30–720 minutes.');
   const legs=Array.isArray(route?.legs)?route.legs:[];
   const windows=[];
+  const stay=primaryStayLegIndices(route);
   for(let i=0;i<legs.length;i++) {
     const ground=legs[i];
     // Every ground-to-flight connection should have a visible assessment,
@@ -69,6 +71,7 @@ export function connectionWindows(route,offers={}, {bufferMinutes=DEFAULT_CONNEC
     while(j<legs.length && legs[j]?.mode==='transfer')j++;
     const flight=legs[j];
     if(flight?.mode!=='flight')continue;
+    if(route.cityStay&&i===stay.arrivalIndex&&j===stay.departureIndex&&j===i+1)continue;
     const groundKey=ground.key || [ground.from,ground.to,ground.date,ground.mode].join('|');
     const savedGround=groundTimes?.[groundKey];
     const manualArrival=savedGround?.arrivalDate && savedGround?.arrivalClock

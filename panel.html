@@ -33,7 +33,7 @@
       <summary><span>01 · Plan your trip</span><span class="muted">Trip setup</span></summary>
       <div class="card-content">
         <label for="request">Your travel idea</label>
-        <textarea id="request" rows="5" placeholder="Start in Barcelona, visit La Palma, end in Madrid by Feb 10 2027; leave Feb 2–4; one overhead carry-on...">Barcelona to the Canary Islands, preferably La Palma, ending in Madrid. Leave Barcelona February 2–4, 2027, and arrive in Madrid by February 10, 2027. One overhead cabin bag.</textarea>
+        <textarea id="request" rows="5" placeholder="Where are you starting, where do you want to spend time, and when do you need to arrive?" ></textarea>
         <button class="primary full" id="interpret">Interpret my trip →</button>
         <p class="helper">Your request fills in the trip form below. Review or edit it before searching.</p>
         <p id="planFeedback" class="helper" role="status" aria-live="polite"></p>
@@ -50,23 +50,17 @@
         <label for="requestedRegion">Requested region (optional)</label>
         <input id="requestedRegion" placeholder="Country or region (optional)" />
         <label for="preferred">Primary vacation destination (optional)</label><select id="preferred"></select>
-        <label for="goal">Main planning goal</label>
-        <select id="goal">
-          <option value="balance" selected>Best Value — cost + destination time (default)</option>
-          <option value="more_time_at_preferred">Maximize time at primary destination</option>
-          <option value="lowest_cost">Minimize transportation cost</option>
-          <option value="fastest">Minimize total travel time</option>
-        </select>
         <div id="bestValueControls">
-          <label for="timeWeight">Best Value weights</label>
+          <label for="timeWeight">Find your ideal balance</label>
+          <div class="range-ends"><span>Lowest cost</span><span>Longest stay</span></div>
           <input id="timeWeight" type="range" min="0" max="100" step="5" value="50" aria-describedby="bestValueWeights" />
           <p id="bestValueWeights" class="helper" aria-live="polite">50% cost · 50% destination time</p>
-          <p class="helper">Changing weights reranks captured itineraries. Generate routes to apply a changed goal to dates.</p>
+          <p class="helper">Adjust this slider before research or rerank captured itineraries afterward.</p>
         </div>
 
         <div class="two-col">
-          <div><label for="startDate" id="startDateLabel">Departure date</label><input type="date" id="startDate" value="2027-02-02" /><p id="departureWindowHint" class="helper" hidden></p></div>
-          <div><label for="endDate" id="endDateLabel">Arrive by</label><input type="date" id="endDate" value="2027-02-10" /></div>
+          <div><label for="startDate" id="startDateLabel">Departure date</label><input type="date" id="startDate" /><p id="departureWindowHint" class="helper" hidden></p></div>
+          <div><label for="endDate" id="endDateLabel">Arrive by</label><input type="date" id="endDate" /></div>
         </div>
         <section id="parsedResult" class="review-extras" hidden></section>
         <details class="manual-import-tools"><summary>Advanced research settings</summary><div class="manual-import-content">
@@ -106,7 +100,7 @@
           <option value="24" selected>Standard · 24 flight + 24 train searches</option>
           <option value="40">Extended · 40 flight + 40 train searches</option>
         </select>
-        <p class="helper">Cached searches do not use the budget. For lowest-cost trips, the first pass may defer expensive alternatives after finding three complete indicative estimates. Continue research includes deferred searches.</p>
+        <p class="helper">Cached searches do not use the budget. The first pass may defer clearly expensive alternatives in cost mode, or alternatives beaten on both captured cost and destination time in Best Value mode. At least three complete comparable estimates are required. Continue research includes deferred searches.</p>
         </div></details>
         </div></details>
         <button id="resetPlan" type="button" class="ghost reset-plan">Start fresh · keep my trip description</button>

@@ -16,6 +16,7 @@ export function candidateQuality(route,{final=null,bufferMinutes=180}={}){
   else if(n?.kind==='gtfs_corridor')points+=n.corridorDated?30:20; // corridor, not the selected journey
   else if(n?.kind==='geographic_plausibility')points+=2; // speculative search
   else if(n)points+=12; // trip pattern only, no date guarantee
+  if(!n && route.flightNetworkEvidence?.connections?.length)points+=24*Math.min(2,route.flightNetworkEvidence.connections.length); // published links, not dates or prices
   if(findRoundTripPairs(route.legs).length)points+=20; // ticket search convenience, not a price claim
   if(n?.toAirport && n.toAirport===final)points+=12; // avoid return detours when appropriate
   if(route.legs.length>6)points-=Math.max(0,route.legs.length-6)*10;
@@ -45,8 +46,24 @@ export function chooseDiverseRoutes(flightRoutes,groundCandidates,{maxRoutes=5,f
   // scores higher. Present one alternative flight and one ground strategy when
   // available. Don't force five results if no distinct strategies remain.
   if(flightRoutes.length)add({route:flightRoutes[0]});
+  // Reserve all three complementary direct mode patterns when the cap allows.
+  for(const entry of ordered.filter(e=>e.route.networkEvidence?.completeDirectModes)){
+    if(result.length>=maxRoutes)break;
+    add(entry);
+  }
   if(result.length<maxRoutes){const flight=ordered.find(e=>category(e.route)==='connecting'&&!e.route.regionalHub&&!used.has(e.route.id))||ordered.find(e=>category(e.route)==='connecting'&&!used.has(e.route.id));if(flight)add(flight);}
   if(result.length<maxRoutes){const ground=ordered.find(e=>category(e.route)==='ground');if(ground)add(ground);}
+  // Protect direct rail journeys before speculative feeder alternatives.
+  for(const entry of ordered.filter(e=>e.route.networkEvidence?.directTripCorridor)){
+    if(result.length>=maxRoutes)break;
+    add(entry);
+  }
+  // Keep direct metro variants in the same capped pool, ahead of speculative
+  // connection/ground variants; do not force extra provider budget.
+  for(const route of flightRoutes.filter(r=>r.airportAlternative&&!r.networkEvidence)){
+    if(result.length>=maxRoutes)break;
+    add({route});
+  }
   // Reserve a bounded share for regional feeder hypotheses before speculative
   // ground variants crowd them out. Never count a hybrid as a regional flight.
   // Leave the existing direct, connecting and ground references intact.

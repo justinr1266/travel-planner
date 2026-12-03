@@ -1,4 +1,5 @@
-import {trainJourneyMatch,fallbackJourneyMatch,cityOnlyRetryEndpointEvidence} from './train-endpoints.mjs';
+import {trainJourneyMatch,fallbackJourneyMatch,cityOnlyRetryEndpointEvidence,omioCityName} from './train-endpoints.mjs';
+import {fold,countryName} from './location-resolver.mjs';
 import {isOmioHomepage} from './train-import-readiness.mjs';
 // Trainline/Omio research is a user-reviewed browser workflow, not a rail API.
 // A captured search result is indicative until the traveler confirms its fare.
@@ -37,11 +38,15 @@ export function trainResearchTasks(routes){
 // Official Omio affiliate documentation specifies the departurePosTerm,
 // arrivalPosTerm and departureDate query parameters for its search-link format.
 // The traveler must still verify the resulting site's date, stops and mode.
-// Provider-facing aliases verified by actual Omio affiliate-link searches.
+// Provider-facing municipality normalization.
 // Keep these separate from airport identities, labels and cache keys.
 function omioSearchTerm(endpoint,fallback,{cityOnly=false}={}){
   if(endpoint?.kind==='airport' && /^[A-Z]{3}$/.test(endpoint.airportCode||''))return `${endpoint.airportCode} Airport`;
-  if(endpoint?.kind==='city' && (endpoint.country==='US'||cityOnly) && endpoint.city) return normalizedStation(endpoint.city);
+  if(endpoint?.kind==='city' && endpoint.city){
+    const city=omioCityName(endpoint);
+    if(endpoint.country==='US'||cityOnly)return normalizedStation(city);
+    if(city!==endpoint.city)return normalizedStation(`${city}, ${countryName(endpoint.country)}`);
+  }
   return normalizedStation(endpoint?.searchName||fallback);
 }
 export function trainSearchUrl(task,{cityOnly=false}={}){
@@ -112,6 +117,29 @@ function safeSource(url){
     return parsed.toString().slice(0,2048);
   }catch{return '';}
 }
+// Explicit non-rail metadata is disqualifying; an unrecognized/missing
+// mode is not proof of a bus. Existing train-filter/date checks still apply.
+export function explicitNonRailMode(journey){
+  return /^(?:bus(?:es)?|coach(?:es)?|flights?|air|plane|ferry|car|taxi|mixed|multimodal)$/i.test(String(journey?.transportMode||'').trim());
+}
+function diagnosticField(value,max=75){return String(value||'').replace(/\s+/g,' ').trim().slice(0,max)||'(missing)';}
+export function describeTrainCapture(capture,task){
+  const leg=task?.leg||task;
+  const rows=Array.isArray(capture?.observedCards)?capture.observedCards:Array.isArray(capture?.journeys)?capture.journeys:[];
+  const counts={stations:0,price:0,times:0,mode:0,matching:0};
+  for(const row of rows.slice(0,80)){
+    if(!row||typeof row!=='object')continue;
+    const match=task.fallbackFor?fallbackJourneyMatch(row,task.fallbackFor):trainJourneyMatch(row,leg);
+    const stations=Boolean(match&&(!match.partial||capture.cardSource==='omio_result_cards'));
+    const price=amounts(String(row.priceText||'')).length>0;
+    const times=Boolean(providerClock(row.departureText)&&providerClock(row.arrivalText));
+    const mode=!explicitNonRailMode(row)&&!explicitNonRailMode({transportMode:capture.activeMode});
+    if(!stations)counts.stations++;if(!price)counts.price++;if(!times)counts.times++;if(!mode)counts.mode++;
+    if(stations&&price&&times&&mode)counts.matching++;
+  }
+  const sample=[...new Set(rows.slice(0,8).map(r=>`${diagnosticField(r?.fromStation)} → ${diagnosticField(r?.toStation)} | ${diagnosticField(r?.departureText,24)}–${diagnosticField(r?.arrivalText,24)} | ${diagnosticField(r?.priceText,24)}${r?.transportMode?' | '+diagnosticField(r.transportMode,24):''}`))].slice(0,3);
+  return `Observed ${capture?.visibleCardCount??rows.length} card(s), sampled ${Math.min(rows.length,80)}; layout ${diagnosticField(capture?.cardSource,40)}; mode ${diagnosticField(capture?.activeMode,20)}; date ${diagnosticField(capture?.departureDateText,40)}; ${counts.matching} usable; rejection counts (may overlap): station ${counts.stations}, EUR fare ${counts.price}, times ${counts.times}, non-rail ${counts.mode}${sample.length?'; sample: '+sample.join(' / '):''}`;
+}
 export function parseTrainCapture(capture,task){
   if(!trainResearchKey(task?.leg||task))throw new Error('Not a train search.');
   const sourceUrl=safeSource(capture?.sourceUrl);
@@ -122,7 +150,7 @@ export function parseTrainCapture(capture,task){
   if(journeys.length){
     const leg=task?.leg||task;
     for(const journey of journeys.slice(0,120)){
-      if(!journey||typeof journey!=='object')continue;
+      if(!journey||typeof journey!=='object'||explicitNonRailMode(journey)||explicitNonRailMode({transportMode:capture.activeMode}))continue;
       // Never use a fare for Valencia Joaquin Sorolla to price Valencia Nord.
       const match=task.fallbackFor?fallbackJourneyMatch(journey,task.fallbackFor):trainJourneyMatch(journey,leg);
       if(!match||(match.partial&&capture.cardSource!=='omio_result_cards')){
@@ -207,6 +235,7 @@ function expectedTrainSearchUrl(task,openedUrl){
 // The year is inherited from the requested link, NOT independently proven.
 // Do not apply this provenance rule to manually pasted captures or other tabs.
 export function automaticTrainSearchEvidence(capture,task,{openedUrl=''}={}) {
+  if(explicitNonRailMode({transportMode:capture?.activeMode}))return null;
   let expected,actual;
   try {
     expected=new URL(expectedTrainSearchUrl(task,openedUrl));
@@ -253,6 +282,37 @@ export function automaticTrainSearchEvidence(capture,task,{openedUrl=''}={}) {
   return {source:'dated_link_and_visible_day',requestedDate:expectedDate,
     visibleDate,yearIndependentlyVerified:visibleDate.includes(String(date.getUTCFullYear()))};
 }
+
+// Explicit empty is provider-scoped: Omio found no train for this exact
+// search, NOT proof that rail service does not exist. No fare is fabricated.
+export function automaticTrainEmptyEvidence(capture,task,{openedUrl=''}={}){
+  if(explicitNonRailMode({transportMode:capture?.activeMode})||capture?.cardSource!=='omio_explicit_empty'||capture.explicitEmpty!==true||capture.pageBusy||capture.journeys?.length||!capture.documentId)return null;
+  let actual,expected;
+  try{expected=new URL(expectedTrainSearchUrl(task,openedUrl));actual=new URL(capture.sourceUrl);}catch{return null;}
+  if(openedUrl!==expected.toString()||actual.protocol!=='https:'||!['omio.com','www.omio.com'].includes(actual.hostname)||isOmioHomepage(actual.href))return null;
+  if(actual.searchParams.get('travelMode')!=='TRAIN'&&!/\/train\/?$/i.test(actual.pathname))return null;
+  for(const field of ['departurePosTerm','arrivalPosTerm','departurePos','arrivalPos','travelMode']){
+    const shown=actual.searchParams.get(field);if(shown!==null&&shown!==expected.searchParams.get(field))return null;
+  }
+  const leg=task?.leg||task,date=leg?.date,ends=leg?.researchEndpoints;
+  if(!ends||ends.from?.kind!=='city'||ends.to?.kind!=='city'||!ISO.test(date||''))return null;
+  for(const field of ['departureDate','date','departure_date','outboundDate']){const shown=actual.searchParams.get(field);if(shown!==null&&shown!==date)return null;}
+  const day=new Date(`${date}T12:00:00Z`);if(!Number.isFinite(+day)||day.toISOString().slice(0,10)!==date)return null;
+  const short=new Intl.DateTimeFormat('en-US',{weekday:'short',month:'short',day:'numeric',timeZone:'UTC'}).format(day);
+  const full=`${short}, ${day.getUTCFullYear()}`;
+  const labels=(capture.visibleSearchLabels||[]).map(v=>String(v).trim().replace(/\s+/g,' '));
+  const visibleDate=String(capture.departureDateText||'').trim();
+  if(visibleDate?![short,full].includes(visibleDate):!labels.some(v=>[short,full].includes(v)))return null;
+  // Require both country-qualified city labels, or an exact retained URL
+  // plus both bare labels. This avoids treating an ambiguous redirect as empty.
+  const exact=captureMatchesTrainSearch(capture,task,{openedUrl});
+  const matchIndex=e=>labels.findIndex(label=>fold(label)===fold(`${omioCityName(e)}, ${countryName(e.country)}`)||(exact&&fold(label)===fold(omioCityName(e))));
+  const fromIndex=matchIndex(ends.from),toIndex=matchIndex(ends.to);
+  if(fromIndex<0||toIndex<=fromIndex)return null;
+  return {source:'omio_exact_no_trains',requestedDate:date,yearIndependentlyVerified:exact||visibleDate===full||labels.includes(full)};
+}
+export function hasNoTrainsResult(key,cache={}){return Boolean(key&&cache[key]?.status==='no_trains'&&cache[key]?.searchEvidence?.source==='omio_exact_no_trains');}
+export function excludeUnavailableTrainRoutes(routes=[],cache={}){return routes.filter(route=>!(route.legs||[]).some(leg=>hasNoTrainsResult(trainResearchKey(leg),cache)));}
 
 export function checkedTrainQuote(capture,task,{confirmation=false,optionIndex=0}={}){
   if(!confirmation)throw new Error('Confirm the same train stations, one-way date, currency, passenger and ticket conditions.');

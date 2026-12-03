@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {discoverRegionalHubs,regionalReservationLimit} from '../regional-hubs.mjs';
+import {emptyFlightNetwork} from '../flight-network.mjs';
 import {LOCATION_RECORDS} from '../location-resolver.mjs';
 import {chooseDiverseRoutes} from '../route-quality.mjs';
 import {generatePlannedRoutes} from '../route-engine.mjs';
@@ -16,7 +17,7 @@ const plan={origin:'BCN',preferred:'SPC',destination:'MAD',destination_search:'s
 const hubs={outbound:['MAD','SVQ','BIO'],inbound:['SVQ']};
 const legacyRecords=LOCATION_RECORDS.map(row=>row.slice(0,7));
 const path=r=>[r.legs[0].from,...r.legs.map(l=>l.to)].join('|');
-const generate=(p=plan,connectionCandidates=hubs)=>generatePlannedRoutes(p,{regionalDiscovery:true,connectionCandidates,maxRoutes:RESEARCH_CANDIDATE_LIMIT});
+const generate=(p=plan,connectionCandidates=hubs)=>generatePlannedRoutes(p,{regionalDiscovery:true,connectionCandidates,network:emptyFlightNetwork,maxRoutes:RESEARCH_CANDIDATE_LIMIT});
 
 test('regional geographic screening independently suggests both Tenerife airports and Gran Canaria',()=>{
   const candidates=discoverRegionalHubs('BCN','SPC');

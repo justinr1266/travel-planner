@@ -1,3 +1,4 @@
+import {primaryStayLegIndices} from './stay-boundaries.mjs';
 // Broad, user-triggered one-way search research. Search quotes are never
 // promoted to checked fares; every amount here remains an estimate.
 import {parseGoogleFlightsSearchResults,searchOptionMatchesLeg} from './google-flights-search.mjs';
@@ -61,7 +62,10 @@ export function captureBroadSearch(capture,task,{confirmOneWay=false,now=new Dat
   const parsed=parseGoogleFlightsSearchResults(capture.text);
   if(!parsed?.options?.length)throw new Error('No supported flight cards in this capture.');
   const matching=parsed.options.filter(option=>searchOptionMatchesLeg(option,task.leg));
-  if(!matching.length)throw new Error('The imported results do not match the selected airports and travel date.');
+  if(!matching.length){
+    const seen=[...new Set(parsed.options.map(o=>`${o.from||'?'} → ${o.to||'?'} (${o.dateISO||o.dateLabel||o.monthDay||'date missing'})`))].slice(0,5);
+    throw new Error(`The imported results do not match the selected airports and travel date. Expected ${task.leg.from} → ${task.leg.to} (${task.leg.date}); observed ${seen.join(', ')||'none'}.`);
+  }
   const badScope=matching.some(option=>option.priceScope==='round_trip_search_quote');
   if(badScope)throw new Error('This is a round-trip search. Open the one-way research link before importing estimates.');
   // Unknown price context requires an explicit user assertion, never inference
@@ -163,6 +167,20 @@ function connectionCheck(previous,node,route,bufferMinutes,windows,assumeLocalTr
   const between=route.legs.slice(previous.index+1,node.index);
   const transfer=between.length>0&&between.every(l=>l.mode==='transfer');
   const connectedTransfer=transfer&&between[0].from===route.legs[previous.index].to&&between.at(-1).to===route.legs[node.index].from&&between.every((l,i)=>i===0||between[i-1].to===l.from);
+  const stay=primaryStayLegIndices(route);
+  if(route.cityStay&&previous.index===stay.arrivalIndex&&node.index===stay.departureIndex&&!between.length){
+    // A destination stay is not a through-connection. Compare the arrival
+    // and departure in the destination's local clock, not an airport buffer.
+    const arrival=arrivalMinute(previous),departure=localMinute(b.date,node.option?.departureClock);
+    const unknown=arrival===null||departure===null;
+    if(unknown)return {conflict:false,unchecked:true,unknownTiming:true};
+    const gap=departure-arrival;
+    // A short visit may still require a real terminal change. Preserve a
+    // preliminary connection buffer and uncertainty; never certify a zero-
+    // minute station/airport change. Longer stays are not through-connections.
+    const minimum=a.mode==='train'&&b.mode==='train'&&a.to===b.from?30:b.mode==='flight'?bufferMinutes:120;
+    return {conflict:gap<minimum,unchecked:gap<1440,unknownTiming:false};
+  }
   const nearDays=Date.parse(b.date+'T00:00:00Z')-Date.parse(a.date+'T00:00:00Z')<=2*DAY;
   if(a.mode==='flight'&&b.mode==='flight'&&a.to===b.from&&nearDays){
     if(!node.option)return {conflict:false,unchecked:true};
@@ -276,9 +294,7 @@ function estimateAlternatives(candidate,cache={},offers={},tickets={}, {bufferMi
     layers.push([node('missing',null)]);
   }
   const windows=new Map(connectionWindows(route,{}, {bufferMinutes,groundTimes}).map(w=>[w.flightLegIndex,w]));
-  const destination=route.primaryStay?.destination;
-  const arrivalIndex=destination?route.legs.findIndex(l=>l.to===destination):-1;
-  const departureIndex=arrivalIndex<0?-1:route.legs.findIndex((l,i)=>i>arrivalIndex&&l.from===destination);
+  const {arrivalIndex,departureIndex}=primaryStayLegIndices(route);
   const preferenceAware=(goal==='more_time_at_preferred'||goal==='balance'&&normalizeTimeWeight(timeWeight)>0)&&
     arrivalIndex>=0&&departureIndex>=0&&route.legs[arrivalIndex].mode!=='transfer'&&route.legs[departureIndex].mode!=='transfer';
   const stayContribution=preferenceAware?node=>{
@@ -321,10 +337,9 @@ function estimateAlternatives(candidate,cache={},offers={},tickets={}, {bufferMi
     // detailed stay display. Do not substitute a later visit for an unpriced leg.
     let destinationHours=null,destinationStay=null;
     if(finalRoute.primaryStay?.destination){
-      const dest=finalRoute.primaryStay.destination;
-      const arrivalIndex=selected.findIndex(s=>s.leg.to===dest);
+      const {arrivalIndex,departureIndex}=primaryStayLegIndices(finalRoute);
       const arrival=selected[arrivalIndex];
-      const leaving=arrivalIndex<0?null:selected.slice(arrivalIndex+1).find(s=>s.leg.from===dest);
+      const leaving=selected[departureIndex];
       if(arrival?.option?.arrivalClock&&leaving?.option?.departureClock){
         const a=arrivalMinute(arrival);
         const b=localMinute(leaving.leg.date,leaving.option.departureClock);

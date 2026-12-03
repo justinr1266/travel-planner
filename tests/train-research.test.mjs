@@ -116,3 +116,15 @@ test('structured card price is not inferred from unrelated text',()=>{
     priceText:'Price unavailable',snippet:'Sale banner €1; journey €69'}]},task);
   assert.equal(record.options.length,0);
 });
+
+test('import diagnostics distinguish rejected fare, time, endpoint and explicitly non-rail cards',async()=>{
+  const {describeTrainCapture}=await import('../train-research.mjs');
+  const good={fromStation:a.fromLabel,toStation:a.toLabel,priceText:'€42',departureText:'08:20',arrivalText:'11:10',transportMode:'train'};
+  const rows=[good,{...good,toStation:'Different Station'},{...good,priceText:'¥8000'},{...good,departureText:''},{...good,transportMode:'bus'}];
+  const cap={sourceUrl:validUrl,cardSource:'omio_result_cards',departureDateText:'Mon, Jan 11',journeys:rows,observedCards:rows,visibleCardCount:5};
+  assert.equal(parseTrainCapture(cap,task).options.length,1);
+  const description=describeTrainCapture(cap,task);
+  assert.match(description,/Observed 5 card/);assert.match(description,/1 usable/);assert.match(description,/station 1, EUR fare 1, times 1, non-rail 1/);
+  assert.match(description,/Different Station/);assert.match(description,/¥8000/);
+  assert.equal(parseTrainCapture({...cap,journeys:[{...good,transportMode:'flight'}]},task).options.length,0);
+});

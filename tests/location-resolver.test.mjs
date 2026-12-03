@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {resolveLocation,resolveSuggestedDestination,findExplicitEndpoints,findExplicitPreferred,countryCode,fold,locationMentionedInText} from '../location-resolver.mjs';
+import {resolveLocation,resolveSuggestedDestination,findExplicitEndpoints,findExplicitPreferred,countryCode,fold,locationMentionedInText,cityAirportChoiceNotice} from '../location-resolver.mjs';
 import {buildCatalog,mergeAirportSizes} from '../scripts/sync-airports.mjs';
 const sample=[
  ['MRS','Marseille','FR','Marseille Provence Airport','airport'],
@@ -135,4 +135,16 @@ test('known large airport outranks smaller airport with international in its nam
  assert.equal(resolveLocation('Sample',{records}).code,'BBB');
  assert.equal(findExplicitEndpoints('Start in Sample',{records}).origin,'BBB');
  assert.equal(findExplicitPreferred('Maximizing time in Sample',{records}).code,'BBB');
+});
+
+test('airport-size ranking is generic and tied cities surface review instead of a special preference',()=>{
+ const records=[['AAA','Example','ZZ','Example International Airport','airport',1,2,'large_airport'],['BBB','Example','ZZ','Other International Airport','airport',3,4,'large_airport']];
+ assert.equal(resolveLocation('Example',{records}).code,'AAA');
+ assert.match(cityAirportChoiceNotice('Arrive in Example','AAA',{records}),/AAA, BBB/);
+ assert.equal(cityAirportChoiceNotice('Arrive in Example (BBB)','BBB',{records}),null);
+ assert.equal(cityAirportChoiceNotice('Arrive in Other International Airport','BBB',{records}),null);
+ assert.equal(findExplicitEndpoints('Arrive in Example (BBB)',{records}).destination,'BBB');
+ records[0][7]='medium_airport';
+ assert.equal(resolveLocation('Example',{records}).code,'BBB');
+ assert.equal(cityAirportChoiceNotice('Arrive in Example','BBB',{records}),null);
 });

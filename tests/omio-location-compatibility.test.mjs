@@ -58,3 +58,20 @@ test('stable homepage detection returns the document identity for guarded retry'
   const result=await waitForStableTrainResults({read:async()=>({ok:true,sourceUrl:'https://www.omio.com/',readyState:'complete',tabComplete:true,documentId:'home'}),now:()=>t,sleep:async ms=>{t+=ms;},pollMs:1000,settleMs:2000,stableReads:3,timeoutMs:5000});
   assert.equal(result.status,'homepage_redirect');assert.equal(result.documentId,'home');
 });
+
+test('slash-separated municipality labels normalize generically without altering keys',()=>{
+ const pvd=city('Providence/Warwick','US','United States'),route=leg(pvd,bos);
+ assert.equal(query(trainSearchUrl(route),'departurePosTerm'),'Providence');
+ assert.ok(trainResearchKey(route).includes('providence/warwick'));
+ const cap=capture('Providence Station, Providence, RI','South Station, Boston, MA');
+ assert.equal(parseTrainCapture(cap,route).options.length,1);
+});
+
+test('generic slash municipality normalization keeps country and rejects other city results',()=>{
+ const multi=city('Alpha/Beta','FR','France'),target=city('Gamma','FR','France'),route=leg(multi,target);
+ assert.equal(query(trainSearchUrl(route),'departurePosTerm'),'Alpha, France');
+ assert.equal(query(trainCityOnlyRetryUrl(route),'departurePosTerm'),'Alpha');
+ assert.ok(trainResearchKey(route).includes('alpha/beta'));
+ assert.equal(parseTrainCapture(capture('Beta, France','Gamma, France'),route).options.length,0);
+ assert.equal(parseTrainCapture(capture('Alpha, France','Gamma, France'),route).options.length,1);
+});

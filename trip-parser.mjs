@@ -1,7 +1,7 @@
 // Natural-language trip parsing contract. This module deliberately does not price flights.
 import { AIRPORTS, parseISODate } from './core.mjs';
 import { extractDateIntent } from './date-intent.mjs';
-import { resolveLocation, findExplicitEndpoints, findExplicitPreferred, locationMentionedInText, countryCode, catalogMetadata } from './location-resolver.mjs';
+import { resolveLocation, findExplicitEndpoints, findExplicitPreferred, locationMentionedInText, countryCode, catalogMetadata, cityAirportChoiceNotice, reviewedTripCities } from './location-resolver.mjs';
 
 export const CODE_SET = Object.keys(AIRPORTS);
 const nullable = (schema) => ({ anyOf: [schema, { type: 'null' }] });
@@ -203,13 +203,17 @@ export function normalizeTripWithDiagnostics(text, rawPlan, {referenceDate=new D
   if (plan.min_nights_at_preferred != null && !/\b(?:nights?|overnights?)\b/i.test(request)) {
     plan.min_nights_at_preferred = null;
   }
-  if (plan.preferred && /(?:spend(?:ing)?\s+(?:as\s+much|the\s+most|maximum)\s+time|maximi[sz](?:e|ing)\s+(?:(?:my|our|the)\s+)?time|as\s+long\s+as\s+possible)/i.test(request)) {
-    // Preserve an explicitly combined cost/time objective.
-    plan.priority=/\b(?:cheap(?:er|est)?|budget|low(?:est)?[ -]cost|(?:minimi[sz]e|reduce|save)\s+(?:on\s+)?(?:money|costs?|fares?|spending)|(?:as little|least)\s+(?:amount\s+of\s+)?(?:money|cost)|affordable)\b/i.test(request) ? 'balance' : 'more_time_at_preferred';
-  }
+  // Preferences are controlled solely by the cost/time slider. Keep the
+  // legacy priority field in the contract for older cached interpretations.
+  plan.priority='balance';
   if (plan.fixed_arrival===true && plan.arrive_latest && !plan.arrive_earliest) {
     plan.arrive_earliest=plan.arrive_latest;
   }
+  // No city-specific primary airport overrides. If available size data
+  // cannot resolve a city unambiguously, surface the choice for review.
+  const reviewedCities=reviewedTripCities(request,plan);
+  const airportNotices=['origin','preferred','destination'].filter(key=>!reviewedCities[key]).map(key=>cityAirportChoiceNotice(request,plan[key])).filter(Boolean);
+  if(airportNotices.length)plan.questions=[...new Set([...(plan.questions||[]),...airportNotices])];
   const corrections=[];
   for (const key of Object.keys(TRIP_SCHEMA.properties)) {
     if (JSON.stringify(rawPlan[key])!==JSON.stringify(plan[key])) {

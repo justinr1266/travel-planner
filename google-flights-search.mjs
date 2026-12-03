@@ -108,7 +108,8 @@ function parseCapturedCard(html){
   const dateISO=datePart(tagAttr(opening,'data-routewise-date'));
   const dateLabel=tagAttr(opening,'data-routewise-date-label');
   const md=dateISO?.slice(5)||monthDay(dateLabel);
-  if(!md)return null;
+  if(!md||dateISO&&monthDay(dateLabel)&&dateISO.slice(5)!==monthDay(dateLabel))return null;
+  if(dateISO&&weekdayLabel(dateLabel)&&WEEKDAYS[new Date(`${dateISO}T00:00:00Z`).getUTCDay()]!==weekdayLabel(dateLabel))return null;
   const stops=Number(tagAttr(opening,'data-routewise-stops'));
   const rawOffset=tagAttr(opening,'data-routewise-arrival-offset');
   // Old snapshots often still contain the full accessibility label.

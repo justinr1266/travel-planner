@@ -13,18 +13,39 @@
       '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
     }[char]));
   }
-  function iataEndpoints(card) {
-    const codes = [];
-    for (const node of card.querySelectorAll('div,span')) {
-      if (node.children?.length) continue;
-      const value = (node.textContent || '').trim();
-      // Some Google Flights layouts render "SPC–MAD" as one element;
-      // prefer the pair over a stopover code from emissions metadata.
-      const pair = value.match(/^([A-Z]{3})\s*[–—-]\s*([A-Z]{3})$/);
-      if (pair) return [pair[1],pair[2]];
-      if (/^[A-Z]{3}$/.test(value)) codes.push(value);
+  // Route text may be a parent containing two airport spans and a dash.
+  // A layover code is not a third endpoint. Never substitute the requested
+  // search's endpoints for missing or contradictory card evidence.
+  function iataEndpoints(card,carrier,operating,stops,travel) {
+    const nodes=[...card.querySelectorAll('div,span')];
+    const values=nodes.map(node=>(node.textContent||'').trim());
+    const pairs=new Set(values.filter(value=>/^[A-Z]{3}\s*[–—-]\s*[A-Z]{3}$/.test(value))
+      .map(value=>value.replace(/\s/g,'').replace(/[–—]/g,'-')));
+    if(pairs.size===1)return [...pairs][0].split('-');
+    if(pairs.size>1)return ['', ''];
+    const layovers=new Set(values.map(value=>value.match(/^(?:(?:\d+\s*(?:hr|h|hours?)\s*)?(?:\d+\s*(?:min|m|minutes?)\s*)?|\d+\s*(?:hr|h|hours?)\s+)([A-Z]{3})$/i))
+      .filter(match=>match&&/\d/.test(match[0])&&/^[A-Z]{3}$/.test(match[1])).map(match=>match[1]));
+    const codes=[...new Set(nodes.filter(node=>!node.children?.length).map(node=>(node.textContent||'').trim())
+      .filter(value=>/^[A-Z]{3}$/.test(value)&&value!==carrier&&value!==operating&&!layovers.has(value)))];
+    if(codes.length===2)return codes;
+    // A complete, ordered emissions segment list can corroborate a card
+    // without a visible route pair. A single segment cannot identify the
+    // endpoints of a connecting journey. Partial/disconnected lists fail.
+    const segments=emissionsSegments(travel);
+    if(segments.length===stops+1&&segments.every((segment,i)=>!i||segments[i-1].to===segment.from)){
+      const endpoints=[segments[0].from,segments.at(-1).to];
+      const routeCodes=new Set(segments.flatMap(segment=>[segment.from,segment.to]));
+      if(endpoints[0]!==endpoints[1]&&codes.every(code=>routeCodes.has(code)))return endpoints;
     }
-    return codes.length >= 2 ? codes.slice(0,2) : ['', ''];
+    return ['', ''];
+  }
+  function emissionsSegments(value){
+    const raw=String(value||'').match(/(?:[?&]|^)itinerary=([^&]+)/i)?.[1]||'';
+    let decoded;try{decoded=decodeURIComponent(raw);}catch{return [];}
+    if(!decoded)return [];
+    const segments=decoded.split(',').map(segment=>segment.match(/^([A-Z]{3})-([A-Z]{3})-[A-Z0-9-]+-(20\d{6})$/));
+    if(segments.some(segment=>!segment))return [];
+    return segments.map(segment=>({from:segment[1],to:segment[2],date:segment[3]}));
   }
   function cardLabels(card) {
     const labels=[];
@@ -58,15 +79,7 @@
     const travel=[...card.querySelectorAll('[data-travelimpactmodelwebsiteurl]')]
       .map(node=>node.getAttribute('data-travelimpactmodelwebsiteurl')||'')
       .find(value=>/\bitinerary=/.test(value))||'';
-    const [visibleFrom,visibleTo]=iataEndpoints(card);
-    const route=travel.match(/\bitinerary=([A-Z]{3})-([A-Z]{3})-/i);
-    const from=visibleFrom||route?.[1]?.toUpperCase()||'';
-    // An emissions itinerary may only describe the first segment (SPC–LPA)
-    // of a connecting journey (SPC–MAD). Visible end-to-end airports win.
-    const to=visibleTo||route?.[2]?.toUpperCase()||'';
-    if(!/^[A-Z]{3}$/.test(from)||!/^[A-Z]{3}$/.test(to)||from===to)return null;
-    const dateFromTravel=travel.match(/-(20\d{6})(?:[,&]|$)/);
-    const rawDate=dateFromTravel?.[1]||'';
+    const rawDate=emissionsSegments(travel)[0]?.date||travel.match(/-(20\d{6})(?:[,&]|$)/)?.[1]||'';
     const dateISO=rawDate?`${rawDate.slice(0,4)}-${rawDate.slice(4,6)}-${rawDate.slice(6)}`:'';
     const dateLabel=label.match(/\bLeaves\b.+?\bon\s+((?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+[A-Za-z]+\s+\d{1,2})/i)?.[1]||
       [...card.querySelectorAll('span,div')].filter(node=>!node.children?.length)
@@ -89,6 +102,9 @@
     const stops=Number.isInteger(stopsLabel)&&stopsLabel>=0&&stopsLabel<=10&&label?stopsLabel:
       nonstop?0:stopText?Number(stopText[1]):null;
     if(stops===null||stops>10||!carrier)return null;
+    const [from,to]=iataEndpoints(card,carrier,operating,stops,travel);
+    if(!/^[A-Z]{3}$/.test(from)||!/^[A-Z]{3}$/.test(to)||from===to)return null;
+
     const price=cardPrice(card,label);
     const priceContext=label+' '+[...card.querySelectorAll('span,div')]
       .filter(node=>!node.children?.length).map(node=>(node.textContent||'').trim())
@@ -119,25 +135,30 @@
       '</li>';
     return {card,from,to,dateISO,dateLabel,price,priceScope,carrier,depart,arrive,stops:stops===0?'Nonstop':`${stops} stop(s)`,snapshot};
   }
-  function collectCards(root) {
+  function collectCardDiagnostics(root) {
     const found=[],seen=new Set();
+    let observed=0,rejected=0;
     const candidates=[...root.querySelectorAll('li')];
-    // Support the older test harness and any Google layout that exposes a
-    // labeled result link without the same list-item CSS class.
     for(const link of root.querySelectorAll('[role="link"][aria-label]')){
       const card=link.closest('li');
       if(card)candidates.push(card);
     }
     for(const card of candidates){
-      if(seen.has(card))continue;
+      if(!card?.querySelectorAll||seen.has(card))continue;
       seen.add(card);
       if(typeof card.getClientRects==='function'&&card.getClientRects().length===0)continue;
       const record=cardRecord(card);
-      if(record)found.push(record);
-      if(found.length>=MAX_CARDS)break;
+      // Count card-shaped failures, not unrelated menus or list items.
+      const labels=record?[]:cardLabels(card);
+      const flightLike=labels.some(label=>/\bLeaves\b.+\band arrives at\b/i.test(label))||
+        labels.some(label=>/^Departure time:/i.test(label))&&labels.some(label=>/^Arrival time:/i.test(label));
+      if(record||flightLike)observed++;
+      if(record){if(found.length<MAX_CARDS)found.push(record);}
+      else if(flightLike)rejected++;
     }
-    return found;
+    return {records:found,observed,rejected};
   }
+  function collectCards(root){return collectCardDiagnostics(root).records;}
   // Google Flights may render nearby-airport suggestions when the exact search
   // has NO options. This is a definitive *search result*, not an import timeout.
   // Look only in the active results region, never in sidebar suggestions.
@@ -189,7 +210,7 @@
   }
   // Test the exact DOM-adapter code in Node without downloading Google Flights.
   if (typeof module !== 'undefined' && module?.exports) {
-    Object.assign(module.exports,{cardRecord,collectCards,capturePayload,escapeAttribute,sameOpenedSearch,explicitNoMatchingFlights});
+    Object.assign(module.exports,{cardRecord,collectCards,collectCardDiagnostics,capturePayload,escapeAttribute,sameOpenedSearch,explicitNoMatchingFlights});
   }
   if (typeof document === 'undefined' || typeof chrome === 'undefined' ||
     !/^\/travel\/flights(?:\/|$)/.test(location.pathname)) return;
@@ -313,14 +334,15 @@
     if (!sameOpenedSearch(location.href, expectedUrl)) {
       return {ok:false,retry:true,error:'Google Flights has not opened the expected one-way search yet.'};
     }
-    const found=collectCards(document);
-    return {ok:true,documentId,sourceUrl:location.href,
+    const {records:found,observed,rejected}=collectCardDiagnostics(document);
+    return {ok:true,documentId,sourceUrl:location.href,observedCards:observed,rejectedCards:rejected,
       records:found.map(record=>({price:record.price,
         snapshot:record.snapshot.match(/^<li\b[^>]*>/i)?.[0]||record.snapshot})),
-      explicitEmpty:!found.length&&explicitNoMatchingFlights(document),
+      explicitEmpty:!observed&&explicitNoMatchingFlights(document),
       capture:found.some(record=>Number.isFinite(record.price))?capturePayload(found,location.href):null};
   }
   chrome.runtime.onMessage.addListener((message,_,sendResponse)=>{
+    if(message?.type==='routewise:provider-document-id'){sendResponse({ok:true,documentId,sourceUrl:location.href});return;}
     if (message?.type === AUTO_CAPTURE_MESSAGE) {
       try {sendResponse(readFlightSnapshot(message.expectedUrl));}
       catch(error){sendResponse({ok:false,error:String(error?.message||error)});}

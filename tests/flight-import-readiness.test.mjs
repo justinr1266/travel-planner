@@ -34,3 +34,11 @@ test('standard external polling still requires two seconds',async()=>{
 test('payload from a different search cannot be returned as a valid capture',async()=>{
   const {result}=await run(()=>snapshot({capture:{text:'flight A',sourceUrl:otherUrl}}),{resultTimeoutMs:2000});assert.equal(result.ok,false);
 });
+test('thin or partially parsed results receive two seconds of stable observation and report coverage',async()=>{
+  const {result,time}=await run(()=>snapshot({observedCards:4,rejectedCards:3}));
+  assert.equal(time,2000);assert.equal(result.timing.observedCards,4);assert.equal(result.timing.capturedCards,1);assert.equal(result.timing.rejectedCards,3);
+});
+test('newly visible cards restart coverage stability even if parsed records remain unchanged',async()=>{
+  const {result,time}=await run(t=>snapshot({observedCards:t<1000?3:4,rejectedCards:t<1000?2:3}));
+  assert.equal(time,3000);assert.equal(result.timing.rejectedCards,3);
+});

@@ -37,9 +37,16 @@ export function trainResultFingerprint(snapshot,task=null,{allowPartial=false}={
     const observed=matching.length?matching:snapshot.journeys;
     const normalized=observed.map(j=>[
       j.fromStation,j.toStation,j.departureText,j.arrivalText,
-      j.priceText,j.provider,j.durationText,j.changesText,j.alternativeRoute,j.fromDistanceKm,j.toDistanceKm
+      j.priceText,j.provider,j.durationText,j.changesText,j.alternativeRoute,j.fromDistanceKm,j.toDistanceKm,j.transportMode
     ]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
     return JSON.stringify([url,snapshot.documentId||'', 'omio',String(snapshot.departureDateText||''),normalized]);
+  }
+  // Fully loaded pages with actual station labels but no eligible EUR card
+  // may still be diagnosable. Use the longer review window, never the fast
+  // path or no-service exclusion. Ignore bare loading skeletons.
+  if(complete&&snapshot.cardSource==='omio_result_cards'&&snapshot.observedCards?.some(j=>j.fromStation&&j.toStation&&(j.priceText||j.departureText||j.arrivalText))){
+    const rows=snapshot.observedCards.map(j=>[j.fromStation,j.toStation,j.departureText,j.arrivalText,j.priceText,j.transportMode]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    return JSON.stringify([url,snapshot.documentId||'','omio_review',snapshot.departureDateText||'',rows]);
   }
   // Non-Omio structured cards are for review only, never automatic caching.
   if (snapshot.cardSource === 'journey_elements' && Array.isArray(snapshot.cards) && snapshot.cards.length) {
@@ -53,25 +60,41 @@ export async function waitForStableTrainResults({
   now=()=>Date.now(), onProgress=()=>{}, shouldStop=()=>false,
   timeoutMs=DEFAULT_TIMEOUT_MS, pollMs=DEFAULT_POLL_MS,
   settleMs, standard=false, reviewSettleMs=settleMs??DEFAULT_REVIEW_SETTLE_MS,
-  stableReads=5, task=null, canFastSettle=null
+  stableReads=5, task=null, canFastSettle=null, canSettleEmpty=null
 }={}) {
   if (typeof read !== 'function') throw new Error('A train page reader is required.');
   const fastSettleMs=settleMs??(standard?2000:DEFAULT_SETTLE_MS);
   const started=now();
   let previous=null, stableSince=0, repeated=0, attempts=0;
-  let lastReadable=null,homepageSince=null,homepageReads=0,firstResultsAt=null,firstCardsAt=null;
+  let lastReadable=null,lastObserved=null,homepageSince=null,homepageReads=0,firstResultsAt=null,firstCardsAt=null;
+  let emptySignature=null,emptySince=0,emptyReads=0,modeSignature=null,modeSince=0,modeReads=0;
   while (now()-started < timeoutMs) {
     if (shouldStop()) return {status:'stopped',attempts};
     let snapshot=null;
     try {snapshot=await read();} catch { /* Navigation and SPA hydration can interrupt messaging. */ }
     attempts++;
+    if(snapshot?.ok&&snapshot.cardSource==='omio_result_cards'&&snapshot.observedCards?.length)lastObserved=snapshot;
     if(snapshot?.ok&&snapshot.readyState==='complete'&&snapshot.tabComplete===true&&!snapshot.pageBusy&&isOmioHomepage(snapshot.sourceUrl)){
       if(homepageSince===null)homepageSince=now();
       homepageReads++;
       if(homepageReads>=stableReads&&now()-homepageSince>=reviewSettleMs)
         return {status:'homepage_redirect',attempts,documentId:snapshot.documentId};
     }else{homepageSince=null;homepageReads=0;}
-    if(snapshot?.ok&&snapshot.cardSource==='omio_result_cards'&&snapshot.journeys?.length)firstCardsAt??=now();
+    const wrongMode=snapshot?.ok&&snapshot.tabComplete===true&&!snapshot.pageBusy&&snapshot.documentId&&['flight','bus'].includes(snapshot.activeMode);
+    if(wrongMode){
+      const sig=JSON.stringify([snapshot.documentId,snapshot.sourceUrl,snapshot.activeMode]);
+      if(sig!==modeSignature){modeSignature=sig;modeSince=now();modeReads=1;}else modeReads++;
+      if(modeReads>=stableReads&&now()-modeSince>=Math.max(2000,fastSettleMs))return {status:'mode_review',capture:snapshot,attempts,timing:{finalStableMs:now()-modeSince,samples:attempts}};
+      previous=null;repeated=0;await sleep(pollMs);continue;
+    }else{modeSignature=null;modeReads=0;}
+    const empty=Boolean(canSettleEmpty&&snapshot?.ok&&snapshot.readyState==='complete'&&snapshot.tabComplete===true&&!snapshot.pageBusy&&snapshot.documentId&&snapshot.cardSource==='omio_explicit_empty'&&snapshot.explicitEmpty===true&&!snapshot.journeys?.length);
+    if(empty){
+      const verified=Boolean(canSettleEmpty(snapshot));
+      const sig=JSON.stringify([snapshot.documentId,snapshot.sourceUrl,snapshot.departureDateText,verified]);
+      if(sig!==emptySignature){emptySignature=sig;emptySince=now();emptyReads=1;}else emptyReads++;
+      if(emptyReads>=stableReads&&now()-emptySince>=(verified?Math.max(2000,fastSettleMs):Math.max(2000,reviewSettleMs)))return {status:verified?'unavailable':'empty_review',capture:snapshot,attempts,timing:{finalStableMs:now()-emptySince,samples:attempts}};
+    }else{emptySignature=null;emptyReads=0;}
+    if(snapshot?.ok&&snapshot.cardSource==='omio_result_cards' &&snapshot.journeys?.length)firstCardsAt??=now();
     const matching=Boolean(task&&snapshot?.cardSource==='omio_result_cards'&&matchingTrainJourneys(snapshot,task).length);
     const evidence=matching&&(!canFastSettle||canFastSettle(snapshot));
     // Only fully validated matching structured cards may settle before the
@@ -89,7 +112,7 @@ export async function waitForStableTrainResults({
       const fast=evidence;
       const requiredSettleMs=fast?fastSettleMs:reviewSettleMs;
       if (repeated>=stableReads && now()-stableSince>=requiredSettleMs) {
-        return {status:'ready',capture:snapshot,attempts,timing:{...(firstCardsAt===null?{}:{firstCardsMs:firstCardsAt-started}),firstResultsMs:firstResultsAt-started,observationMs:now()-firstResultsAt,finalStableMs:now()-stableSince,samples:attempts}};
+        return {status:snapshot.cardSource==='omio_result_cards'&&!snapshot.journeys?.length?'review':'ready',capture:snapshot,attempts,timing:{...(firstCardsAt===null?{}:{firstCardsMs:firstCardsAt-started}),firstResultsMs:firstResultsAt-started,observationMs:now()-firstResultsAt,finalStableMs:now()-stableSince,samples:attempts}};
       }
     } else {
       // A redirect, a loading document, or absent result cards starts over.
@@ -104,5 +127,5 @@ export async function waitForStableTrainResults({
   // kept changing. The UI can offer them for human review (not auto-cache).
   return lastReadable
     ? {status:'review',capture:lastReadable,attempts}
-    : {status:'timeout',attempts};
+    : {status:'timeout',attempts,capture:lastObserved};
 }

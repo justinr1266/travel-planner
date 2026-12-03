@@ -195,3 +195,40 @@ test('partially priced or unknown arrival cards retain the conservative window',
     assert.equal(ready(cards,false,2000),'priced');
   }
 });
+
+const chinaConnection='From 212 euros one way. 1 stop flight with China Southern. Leaves Tan Son Nhat International Airport at 2:35 AM on Wednesday, February 17 and arrives at Kansai International Airport at 2:10 PM on Wednesday, February 17. Total duration 9 hr 35 min. Select flight';
+const chain='https://www.travelimpactmodel.org/lookup/flight?itinerary=SGN-CAN-CZ-123-20270217,CAN-KIX-CZ-456-20270217';
+test('connecting flight route text can be a parent with nested airport spans and separate layover code',()=>{
+  const {card}=fakeCard(chinaConnection,{travel:chain,codes:['SGN','KIX','CAN']});
+  const query=card.querySelectorAll;
+  card.querySelectorAll=selector=>selector==='div,span'?[...query(selector),{children:[{},{}],textContent:'SGN–KIX'}]:query(selector);
+  const result=parseGoogleFlightsSearchResults(cardRecord(card).snapshot).options[0];
+  assert.deepEqual([result.from,result.to,result.stops,result.displayedPriceEur],['SGN','KIX',1,212]);
+  assert.equal(searchOptionMatchesLeg(result,{mode:'flight',from:'SGN',to:'KIX',date:'2027-02-17'}),true);
+});
+test('explicit layover duration identifies a third standalone code without assuming requested endpoints',()=>{
+  const record=cardRecord(fakeCard(chinaConnection,{travel:'',codes:['SGN','KIX','CAN','3 hr 20 min CAN']}).card);
+  assert.deepEqual([record.from,record.to],['SGN','KIX']);
+  assert.equal(cardRecord(fakeCard(chinaConnection,{travel:'',codes:['SGN','KIX','CAN']}).card),null);
+});
+test('complete directed emissions chain identifies endpoints; partial or disconnected metadata is rejected',()=>{
+  const make=(travel,codes=['SGN','CAN','KIX'])=>cardRecord(fakeCard(chinaConnection,{travel,codes}).card);
+  const record=make(chain.replace(',','%2C'));
+  assert.deepEqual([record.from,record.to],['SGN','KIX']);
+  assert.equal(make(chain.split(',')[0]),null);
+  assert.equal(make(chain.replace('CAN-KIX','HKG-KIX')),null);
+  assert.equal(make(chain,['SGN','CAN','NRT']),null);
+  const conflict=make(chain,['SGN–KIX','SGN–NRT']);assert.equal(conflict,null);
+});
+test('flight coverage counts rejected cards without counting unrelated or hidden elements',()=>{
+  const a=fakeCard(chinaConnection,{travel:chain,codes:['SGN','CAN','KIX']});
+  const b=fakeCard(chinaConnection,{travel:'',codes:['SGN','CAN','KIX']});
+  const c=fakeCard(chinaConnection,{visible:false});
+  const other=fakeCard('Help with your booking');
+  const result=sandbox.module.exports.collectCardDiagnostics({querySelectorAll:selector=>selector==='li'?[a.card,b.card,c.card,other.card]:[a.link,b.link]});
+  assert.equal(result.observed,2);assert.equal(result.rejected,1);assert.equal(result.records.length,1);
+});
+test('contradictory emissions date and visible departure date cannot be imported',()=>{
+  const record=cardRecord(fakeCard(chinaConnection,{travel:chain.replaceAll('20270217','20270216'),codes:['SGN–KIX']}).card);
+  assert.equal(parseGoogleFlightsSearchResults(record.snapshot),null);
+});

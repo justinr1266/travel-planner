@@ -261,3 +261,8 @@ test('migration refreshes ambiguous legacy flight records while retaining unaffe
   const result=refreshLegacyFlightDates({oldOvernight,oldSameDay,fresh});
   assert.deepEqual(result,{oldSameDay,fresh});
 });
+
+test('flight airport/date mismatch reports expected and observed endpoints without saving an alternate airport',()=>{
+  const j={key:'HND-KIX',leg:flight('HND','KIX','2027-02-17')};
+  assert.throws(()=>captureBroadSearch(capture(card('HND','ITM','2027-02-17','08:00','09:00',70)),j),/Expected HND → KIX \(2027-02-17\); observed HND → ITM \(2027-02-17\)/);
+});
